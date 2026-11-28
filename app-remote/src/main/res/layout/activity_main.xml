@@ -208,7 +208,7 @@
             android:paddingBottom="8dp" />
     </LinearLayout>
 
-    <!-- ALT İLETİŞİM / LOGO BAR -->
+    <!-- ALT İLETİŞİM BAR -->
     <LinearLayout
         android:id="@+id/footerBar"
         android:layout_width="match_parent"
@@ -221,10 +221,10 @@
 
         <ImageView
             android:id="@+id/imgFooterLogo"
-            android:layout_width="86dp"
-            android:layout_height="22dp"
+            android:layout_width="1dp"
+            android:layout_height="1dp"
             android:contentDescription="Logo"
-            android:scaleType="fitStart" />
+            android:visibility="gone" />
 
         <View
             android:layout_width="0dp"
@@ -237,7 +237,7 @@
             android:layout_height="wrap_content"
             android:paddingHorizontal="6dp"
             android:paddingVertical="3dp"
-            android:text="📞 Destek: 0324 329 20 01"
+            android:text="📞 İnterfon Destek: 0324 329 20 01"
             android:textColor="#64748B"
             android:textSize="11sp"
             android:textStyle="bold" />
