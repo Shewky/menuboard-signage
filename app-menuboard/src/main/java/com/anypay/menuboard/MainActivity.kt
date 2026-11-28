@@ -84,6 +84,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -185,7 +186,6 @@ class NoWifiIconView(context: Context) : View(context) {
         canvas.drawArc(RectF(cx - r1, cy - r1, cx + r1, cy + r1), 225f, 90f, false, strokePaint)
         canvas.drawCircle(cx, cy, s * 0.065f, fillPaint)
 
-        // Üzeri çapraz çizgi
         val pad = s * 0.14f
         canvas.drawLine(pad, pad, w - pad, h - pad, slashPaint)
     }
@@ -478,6 +478,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var webQrContainer: FrameLayout
     private lateinit var imgWebQr: ImageView
+    private lateinit var internetWaitOverlay: LinearLayout
+    private var pendingOnlineItem: MediaItemModel? = null
+    private val internetCheckExecutor = Executors.newSingleThreadExecutor()
+    private val internetRetryRunnable = Runnable {
+        val pending = pendingOnlineItem ?: return@Runnable
+        checkInternetAndStartOnlineItem(pending)
+    }
+
     private var activeWebItem: MediaItemModel? = null
     private var webScrollActive = false
     private var webScrollBottomStrikes = 0
@@ -524,7 +532,6 @@ class MainActivity : AppCompatActivity() {
     private var currentVideoHeight = 0
     private var awaitingSequentialPermissionChain = false
 
-    // Video Donma Bekçisi (Watchdog) değişkenleri
     private var lastVideoPositionMs = -1L
     private var videoStallStrikes = 0
 
@@ -700,12 +707,12 @@ class MainActivity : AppCompatActivity() {
         updateWelcomeScreenLayout()
         setupBlurBackgroundAndVideoSurface()
         setupWebPlayerAndQrOverlay()
+        setupInternetWaitOverlay()
 
         val rootFrame = mediaContainer.parent as? FrameLayout ?: mediaContainer
         animatedOverlayView = AnimatedOverlayView(this)
         rootFrame.addView(animatedOverlayView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        // Sağ üst köşede silik, üzeri çizgili Wi-Fi simgesi (ağ kesilince görünür)
         val density = resources.displayMetrics.density
         val iconSizePx = (36 * density).toInt()
         val marginPx = (16 * density).toInt()
@@ -738,6 +745,128 @@ class MainActivity : AppCompatActivity() {
         checkForUpdate(manualTrigger = false)
     }
 
+    private fun setupInternetWaitOverlay() {
+        val density = resources.displayMetrics.density
+        internetWaitOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding((32 * density).toInt(), (32 * density).toInt(), (32 * density).toInt(), (32 * density).toInt())
+            visibility = View.GONE
+            elevation = 24f
+
+            addView(TextView(this@MainActivity).apply {
+                text = "📡"
+                textSize = 48f
+                gravity = Gravity.CENTER
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Wi-Fi Bağlantısı Bekleniyor,\nBağlantı Sağlandığında Sayfanız Açılacaktır"
+                setTextColor(Color.WHITE)
+                textSize = 22f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(0, (16 * density).toInt(), 0, 0)
+            })
+        }
+        mediaContainer.addView(
+            internetWaitOverlay,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+    }
+
+    private fun isInternetReachable8888(): Boolean {
+        if (getActiveLocalIpAddress() == "127.0.0.1") return false
+        try {
+            if (InetAddress.getByName("8.8.8.8").isReachable(1500)) return true
+        } catch (_: Exception) {}
+        return try {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress("8.8.8.8", 53), 1500)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun checkInternetAndStartOnlineItem(item: MediaItemModel) {
+        pendingOnlineItem = item
+        handler.removeCallbacks(internetRetryRunnable)
+        internetCheckExecutor.execute {
+            val online = isInternetReachable8888()
+            runOnUiThread {
+                if (isScreenSharing || pendingOnlineItem?.id != item.id) return@runOnUiThread
+                if (online) {
+                    pendingOnlineItem = null
+                    internetWaitOverlay.visibility = View.GONE
+                    loadOnlineWebOrInstagramItem(item)
+                } else {
+                    exoPlayer?.stop()
+                    bgBlurImageView.visibility = View.GONE
+                    videoTextureView.visibility = View.GONE
+                    playerView.visibility = View.GONE
+                    imageView.visibility = View.GONE
+                    webView.stopLoading()
+                    webView.visibility = View.GONE
+                    webQrContainer.visibility = View.GONE
+                    internetWaitOverlay.visibility = View.VISIBLE
+                    internetWaitOverlay.bringToFront()
+                    bringOverlaysToFront()
+                    handler.postDelayed(internetRetryRunnable, 3000L)
+                }
+            }
+        }
+    }
+
+    private fun loadOnlineWebOrInstagramItem(item: MediaItemModel) {
+        if (item.type == "instagram") {
+            exoPlayer?.stop(); bgBlurImageView.visibility = View.GONE; videoTextureView.visibility = View.GONE; playerView.visibility = View.GONE; imageView.visibility = View.GONE; webQrContainer.visibility = View.GONE; webView.visibility = View.VISIBLE
+            activeWebItem = item
+            val prefs = getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE)
+            val savedCookie = prefs.getString("ig_cookie", "") ?: ""; val savedUa = prefs.getString("ig_ua", "") ?: ""
+            if (savedUa.isNotEmpty()) webView.settings.userAgentString = savedUa
+            if (savedCookie.isNotEmpty()) {
+                val cm = CookieManager.getInstance(); cm.setAcceptCookie(true); cm.setAcceptThirdPartyCookies(webView, true)
+                savedCookie.split(";").forEach { part -> val t = part.trim(); if (t.isNotEmpty()) cm.setCookie("https://www.instagram.com", t) }
+                cm.flush()
+            }
+            val cleanUser = item.fileName.trim().removePrefix("https://www.instagram.com/").removePrefix("https://instagram.com/").removePrefix("http://www.instagram.com/").removePrefix("@").trim('/')
+            webView.setInitialScale(100); webView.settings.textZoom = 100; webView.scrollTo(0, 0)
+            webView.loadUrl("https://www.instagram.com/$cleanUser/")
+            applyTransitionAnimation(item.animation)
+            handler.postDelayed(mediaEndRunnable, if (item.scrollUntilEnd) 1800000L else (if (item.durationSec > 0) item.durationSec else 30) * 1000L)
+            bringOverlaysToFront()
+            return
+        }
+
+        if (item.type == "web") {
+            exoPlayer?.stop(); bgBlurImageView.visibility = View.GONE; videoTextureView.visibility = View.GONE; playerView.visibility = View.GONE; imageView.visibility = View.GONE; webView.visibility = View.VISIBLE
+            activeWebItem = item
+            val targetUrl = if (item.fileName.startsWith("http://") || item.fileName.startsWith("https://")) item.fileName else "https://${item.fileName}"
+            webView.setInitialScale(if (item.webZoomPercent in 25..300) item.webZoomPercent else 100)
+            webView.settings.textZoom = if (item.webFontSizePercent in 50..250) item.webFontSizePercent else 100
+            webView.scrollTo(0, 0); webView.loadUrl(targetUrl); applyTransitionAnimation(item.animation)
+            if (item.showQr) {
+                try {
+                    val d = resources.displayMetrics.density
+                    val qrSizePx = ((if (item.qrSizeDp in 50..400) item.qrSizeDp else 150) * d).toInt()
+                    val borderPx = ((if (item.qrBorderDp in 0..40) item.qrBorderDp else 8) * d).toInt()
+                    val marginPx = (20 * d).toInt()
+                    imgWebQr.setImageBitmap(BarcodeEncoder().encodeBitmap(targetUrl, BarcodeFormat.QR_CODE, qrSizePx, qrSizePx))
+                    val grav = when (item.qrCorner) { "top_left" -> Gravity.TOP or Gravity.START; "top_right" -> Gravity.TOP or Gravity.END; "bottom_left" -> Gravity.BOTTOM or Gravity.START; else -> Gravity.BOTTOM or Gravity.END }
+                    val box = qrSizePx + (borderPx * 2)
+                    webQrContainer.setPadding(borderPx, borderPx, borderPx, borderPx)
+                    webQrContainer.setBackgroundColor(if (borderPx > 0) Color.WHITE else Color.TRANSPARENT)
+                    webQrContainer.layoutParams = FrameLayout.LayoutParams(box, box).apply { gravity = grav; setMargins(marginPx, marginPx, marginPx, marginPx) }
+                    webQrContainer.visibility = View.VISIBLE; webQrContainer.bringToFront()
+                } catch (_: Exception) { webQrContainer.visibility = View.GONE }
+            } else webQrContainer.visibility = View.GONE
+            handler.postDelayed(mediaEndRunnable, if (item.scrollUntilEnd) 1800000L else (if (item.durationSec > 0) item.durationSec else 20) * 1000L)
+            bringOverlaysToFront()
+        }
+    }
+
     private fun shareMediaItemToTargets(item: MediaItemModel, targets: List<String>): Int {
         var successCount = 0
         val isLocalFile = item.type == "image" || item.type == "video"
@@ -748,7 +877,6 @@ class MainActivity : AppCompatActivity() {
             val host = rawTarget.trim()
             if (host.isEmpty()) continue
             try {
-                // Önce hedef cihazın mevcut listesini çek
                 val getPlReq = Request.Builder().url("http://$host/api/playlist").build()
                 val targetPlaylist: MutableList<MediaItemModel> = shareHttpClient.newCall(getPlReq).execute().use { resp ->
                     if (!resp.isSuccessful) return@use mutableListOf()
@@ -758,7 +886,6 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Exception) { mutableListOf() }
                 }
 
-                // Aynı medya veya URL zaten listede varsa tekrar yükleme ve ekleme
                 val alreadyExists = targetPlaylist.any {
                     it.type.equals(item.type, ignoreCase = true) &&
                         it.fileName.equals(item.fileName, ignoreCase = true)
@@ -1255,7 +1382,6 @@ class MainActivity : AppCompatActivity() {
                         vid.setAttribute('playsinline', ''); vid.setAttribute('webkit-playsinline', ''); vid.loop = false; vid.muted = !audioEnabled; vid.volume = 1.0;
                         ov.appendChild(vid);
 
-                        // Orijinal pause metodunu sakla, Instagram'ın otomatik pause çağrısını engelle
                         var origPause = HTMLMediaElement.prototype.pause.bind(vid);
                         try { vid.pause = function() {}; } catch (e) {}
                         vid.addEventListener('pause', function() {
@@ -1277,7 +1403,6 @@ class MainActivity : AppCompatActivity() {
                             if (window.AnypayIg) window.AnypayIg.nextPost();
                         }
 
-                        // Instagram videoyu başa sarmadan hemen önce yakala
                         vid.addEventListener('timeupdate', function() {
                             if (!bgStopped && vid.duration > 1 && vid.currentTime >= vid.duration - 0.15) {
                                 finishVideo();
@@ -1285,7 +1410,6 @@ class MainActivity : AppCompatActivity() {
                         });
                         vid.onended = finishVideo; vid.onerror = finishVideo;
 
-                        // Donma bekçisi: 6 saniye boyunca ilerleme olmazsa sonraki gönderiye geç
                         var lastT = -1, stallCount = 0;
                         watchTimer = setInterval(function() {
                             if (bgStopped) return;
@@ -1694,7 +1818,9 @@ class MainActivity : AppCompatActivity() {
     private fun stopAllPlayback() {
         handler.removeCallbacks(mediaEndRunnable); handler.removeCallbacks(webScrollRunnable)
         handler.removeCallbacks(igSafetyRunnable); handler.removeCallbacks(videoBlurRunnable)
-        handler.removeCallbacks(videoWatchdogRunnable)
+        handler.removeCallbacks(videoWatchdogRunnable); handler.removeCallbacks(internetRetryRunnable)
+        pendingOnlineItem = null
+        if (::internetWaitOverlay.isInitialized) internetWaitOverlay.visibility = View.GONE
         lastVideoPositionMs = -1L; videoStallStrikes = 0
         igPostUrls.clear(); webScrollActive = false; webScrollBottomStrikes = 0; activeWebItem = null
         exoPlayer?.stop(); exoPlayer?.clearMediaItems()
@@ -1734,7 +1860,9 @@ class MainActivity : AppCompatActivity() {
         if (isScreenSharing) return
         handler.removeCallbacks(mediaEndRunnable); handler.removeCallbacks(webScrollRunnable)
         handler.removeCallbacks(igSafetyRunnable); handler.removeCallbacks(videoBlurRunnable)
-        handler.removeCallbacks(videoWatchdogRunnable)
+        handler.removeCallbacks(videoWatchdogRunnable); handler.removeCallbacks(internetRetryRunnable)
+        pendingOnlineItem = null
+        if (::internetWaitOverlay.isInitialized) internetWaitOverlay.visibility = View.GONE
         lastVideoPositionMs = -1L; videoStallStrikes = 0
         igPostUrls.clear(); webScrollActive = false; webScrollBottomStrikes = 0; activeWebItem = null
 
@@ -1743,49 +1871,9 @@ class MainActivity : AppCompatActivity() {
         currentIndex = index % activeList.size
         val item = activeList[currentIndex]
 
-        if (item.type == "instagram") {
-            exoPlayer?.stop(); bgBlurImageView.visibility = View.GONE; videoTextureView.visibility = View.GONE; playerView.visibility = View.GONE; imageView.visibility = View.GONE; webQrContainer.visibility = View.GONE; webView.visibility = View.VISIBLE
-            activeWebItem = item
-            val prefs = getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE)
-            val savedCookie = prefs.getString("ig_cookie", "") ?: ""; val savedUa = prefs.getString("ig_ua", "") ?: ""
-            if (savedUa.isNotEmpty()) webView.settings.userAgentString = savedUa
-            if (savedCookie.isNotEmpty()) {
-                val cm = CookieManager.getInstance(); cm.setAcceptCookie(true); cm.setAcceptThirdPartyCookies(webView, true)
-                savedCookie.split(";").forEach { part -> val t = part.trim(); if (t.isNotEmpty()) cm.setCookie("https://www.instagram.com", t) }
-                cm.flush()
-            }
-            val cleanUser = item.fileName.trim().removePrefix("https://www.instagram.com/").removePrefix("https://instagram.com/").removePrefix("http://www.instagram.com/").removePrefix("@").trim('/')
-            webView.setInitialScale(100); webView.settings.textZoom = 100; webView.scrollTo(0, 0)
-            webView.loadUrl("https://www.instagram.com/$cleanUser/")
-            applyTransitionAnimation(item.animation)
-            handler.postDelayed(mediaEndRunnable, if (item.scrollUntilEnd) 1800000L else (if (item.durationSec > 0) item.durationSec else 30) * 1000L)
-            bringOverlaysToFront(); return
-        }
-
-        if (item.type == "web") {
-            exoPlayer?.stop(); bgBlurImageView.visibility = View.GONE; videoTextureView.visibility = View.GONE; playerView.visibility = View.GONE; imageView.visibility = View.GONE; webView.visibility = View.VISIBLE
-            activeWebItem = item
-            val targetUrl = if (item.fileName.startsWith("http://") || item.fileName.startsWith("https://")) item.fileName else "https://${item.fileName}"
-            webView.setInitialScale(if (item.webZoomPercent in 25..300) item.webZoomPercent else 100)
-            webView.settings.textZoom = if (item.webFontSizePercent in 50..250) item.webFontSizePercent else 100
-            webView.scrollTo(0, 0); webView.loadUrl(targetUrl); applyTransitionAnimation(item.animation)
-            if (item.showQr) {
-                try {
-                    val d = resources.displayMetrics.density
-                    val qrSizePx = ((if (item.qrSizeDp in 50..400) item.qrSizeDp else 150) * d).toInt()
-                    val borderPx = ((if (item.qrBorderDp in 0..40) item.qrBorderDp else 8) * d).toInt()
-                    val marginPx = (20 * d).toInt()
-                    imgWebQr.setImageBitmap(BarcodeEncoder().encodeBitmap(targetUrl, BarcodeFormat.QR_CODE, qrSizePx, qrSizePx))
-                    val grav = when (item.qrCorner) { "top_left" -> Gravity.TOP or Gravity.START; "top_right" -> Gravity.TOP or Gravity.END; "bottom_left" -> Gravity.BOTTOM or Gravity.START; else -> Gravity.BOTTOM or Gravity.END }
-                    val box = qrSizePx + (borderPx * 2)
-                    webQrContainer.setPadding(borderPx, borderPx, borderPx, borderPx)
-                    webQrContainer.setBackgroundColor(if (borderPx > 0) Color.WHITE else Color.TRANSPARENT)
-                    webQrContainer.layoutParams = FrameLayout.LayoutParams(box, box).apply { gravity = grav; setMargins(marginPx, marginPx, marginPx, marginPx) }
-                    webQrContainer.visibility = View.VISIBLE; webQrContainer.bringToFront()
-                } catch (_: Exception) { webQrContainer.visibility = View.GONE }
-            } else webQrContainer.visibility = View.GONE
-            handler.postDelayed(mediaEndRunnable, if (item.scrollUntilEnd) 1800000L else (if (item.durationSec > 0) item.durationSec else 20) * 1000L)
-            bringOverlaysToFront(); return
+        if (item.type == "instagram" || item.type == "web") {
+            checkInternetAndStartOnlineItem(item)
+            return
         }
 
         webView.stopLoading(); webView.visibility = View.GONE; webQrContainer.visibility = View.GONE
@@ -2231,7 +2319,8 @@ class MainActivity : AppCompatActivity() {
         try { udpPeerSocket?.close() } catch (_: Exception) {}
         handler.removeCallbacks(ipCheckRunnable); handler.removeCallbacks(webScrollRunnable)
         handler.removeCallbacks(igSafetyRunnable); handler.removeCallbacks(videoBlurRunnable)
-        handler.removeCallbacks(videoWatchdogRunnable)
+        handler.removeCallbacks(videoWatchdogRunnable); handler.removeCallbacks(internetRetryRunnable)
+        internetCheckExecutor.shutdownNow()
         blurExecutor.shutdownNow(); httpServer?.stop(); exoPlayer?.release()
     }
 }
