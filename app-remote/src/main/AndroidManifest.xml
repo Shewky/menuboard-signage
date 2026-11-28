@@ -15,7 +15,8 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@android:drawable/sym_def_app_icon"
+        android:icon="@drawable/logo_interfon"
+        android:roundIcon="@drawable/logo_interfon"
         android:label="Menuboard Kumanda"
         android:theme="@style/Theme.AppCompat.Light.DarkActionBar"
         android:usesCleartextTraffic="true">
