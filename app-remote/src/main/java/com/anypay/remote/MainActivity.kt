@@ -65,6 +65,11 @@ import java.util.Collections
 import java.util.concurrent.TimeUnit
 import kotlin.math.hypot
 
+data class RtspCameraSlot(
+    var url: String = "",
+    var position: String = "top_left"
+)
+
 data class DeviceItem(
     val id: String,
     var host: String,
@@ -110,6 +115,11 @@ data class MediaItemModel(
     var igMediaFilter: String? = "all",
     var igSlideSec: Int = 8,
     var igAudioEnabled: Boolean = false,
+    var rtspCameraCount: Int = 1,
+    var rtspCameras: List<RtspCameraSlot>? = null,
+    var rtspDividerThicknessDp: Int = 2,
+    var rtspDividerColor: String? = "#FFFFFF",
+    var rtspAudioEnabled: Boolean = false,
     var isHidden: Boolean = false,
     var fileSizeBytes: Long = 0L
 )
@@ -279,6 +289,18 @@ class MainActivity : AppCompatActivity() {
     private val webImageScaleLabels = arrayOf("%50 (Çok Küçük)", "%75 (Küçük)", "%100 (Normal)", "%125 (Büyük)", "%150 (Çok Büyük)", "%175", "%200 (Dev)")
     private val webImageScaleValues = arrayOf(50, 75, 100, 125, 150, 175, 200)
 
+    private val rtspDividerThicknessLabels = arrayOf("Çizgisiz (0dp)", "İnce (2dp)", "Orta (4dp)", "Kalın (6dp)", "Çok Kalın (10dp)")
+    private val rtspDividerThicknessValues = arrayOf(0, 2, 4, 6, 10)
+    private val rtspDividerColors = listOf(
+        "Beyaz" to "#FFFFFF",
+        "Siyah" to "#000000",
+        "Gri" to "#64748B",
+        "Mavi" to "#0284C7",
+        "Kırmızı" to "#DC2626",
+        "Yeşil" to "#16A34A",
+        "Sarı" to "#FACC15"
+    )
+
     private val themeNames = arrayOf(
         "🖤 Koyu Lüks (Gold & Siyah)", "🤍 Modern Beyaz (Ferah)", "🔥 Restoran Ateşi (Kırmızı & Kömür)",
         "🌌 Neon Cyberpunk (Gece & Cyan)", "🌊 Okyanus Derinliği (Balık & Deniz)", "🌿 Zümrüt Bahçesi (Doğal & Vegan)",
@@ -442,7 +464,7 @@ class MainActivity : AppCompatActivity() {
         }
         btnPickMedia.setOnClickListener {
             if (activeDevice == null) { Toast.makeText(this, "Lütfen önce bir Menuboard seçin!", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
-            showUploadMediaDialog()
+            showMediaSourceChoiceDialog()
         }
 
         findViewById<ImageView?>(R.id.imgFooterLogo)?.setOnClickListener { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.interfon.com.tr"))) }
@@ -454,6 +476,385 @@ class MainActivity : AppCompatActivity() {
         startUdpListener(); checkForUpdate()
     }
 
+    private fun showMediaSourceChoiceDialog() {
+        val options = arrayOf(
+            "📁 Fotoğraf / Video Yükle",
+            "📹 Kamera Yayını Ekle (RTSP)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Medya Türü Seçin")
+            .setItems(options) { _, which ->
+                if (which == 0) showUploadMediaDialog()
+                else showRtspConfigDialog(existingItem = null)
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    private fun showRtspConfigDialog(existingItem: MediaItemModel?) {
+        val isEdit = existingItem != null
+        val d = resources.displayMetrics.density
+        val scrollView = ScrollView(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * d).toInt(), (14 * d).toInt(), (18 * d).toInt(), (10 * d).toInt())
+        }
+        scrollView.addView(root)
+
+        val edtTitle = EditText(this).apply {
+            hint = "Yayın Adı (Örn: Bahçe & Kasa Kameraları)"
+            setSingleLine(true)
+            setText(existingItem?.fileName ?: "")
+        }
+        root.addView(TextView(this).apply { text = "Yayın Başlığı (İsteğe Bağlı):"; textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD })
+        root.addView(edtTitle)
+
+        var selectedCount = (existingItem?.rtspCameraCount ?: 1).coerceIn(1, 4)
+        val defaultPositions = mutableListOf("top_left", "top_right", "bottom_left", "bottom_right")
+        val slotUrls = MutableList(4) { "" }
+        val slotPositions = MutableList(4) { idx -> defaultPositions[idx] }
+        existingItem?.rtspCameras?.forEachIndexed { idx, slot ->
+            if (idx < 4) {
+                slotUrls[idx] = slot.url
+                if (slot.position.isNotBlank() && slot.position != "full") {
+                    slotPositions[idx] = slot.position
+                }
+            }
+        }
+        var selectedColorHex = existingItem?.rtspDividerColor ?: "#FFFFFF"
+
+        root.addView(TextView(this).apply {
+            text = "Kaç Kamera Yayınlanacak?"
+            textSize = 13f; typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, (12 * d).toInt(), 0, (6 * d).toInt())
+        })
+
+        val countRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val countBtns = mutableListOf<Button>()
+        val camerasBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val dividerBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val activeUrlEdits = mutableListOf<EditText>()
+
+        fun syncUrlsFromEdits() {
+            for (i in activeUrlEdits.indices) {
+                if (i < 4) slotUrls[i] = activeUrlEdits[i].text.toString().trim()
+            }
+        }
+
+        fun updateCountButtonStyles() {
+            for (i in 0 until 4) {
+                val isSel = (i + 1) == selectedCount
+                countBtns[i].background = roundedBg(if (isSel) Color.parseColor("#EA580C") else Color.parseColor("#CBD5E1"), 10f)
+                countBtns[i].setTextColor(if (isSel) Color.WHITE else Color.parseColor("#1E293B"))
+            }
+            dividerBox.visibility = if (selectedCount > 1) View.VISIBLE else View.GONE
+        }
+
+        fun renderCameraInputs() {
+            camerasBox.removeAllViews()
+            activeUrlEdits.clear()
+
+            if (selectedCount == 2) {
+                if (slotPositions[0] !in setOf("top", "bottom")) slotPositions[0] = "top"
+                if (slotPositions[1] !in setOf("top", "bottom") || slotPositions[1] == slotPositions[0]) {
+                    slotPositions[1] = if (slotPositions[0] == "top") "bottom" else "top"
+                }
+            } else if (selectedCount >= 3) {
+                val valid4 = listOf("top_left", "top_right", "bottom_left", "bottom_right")
+                val used = mutableSetOf<String>()
+                for (i in 0 until selectedCount) {
+                    val mapped = when (slotPositions[i]) {
+                        "top", "left" -> "top_left"
+                        "bottom", "right" -> "bottom_right"
+                        else -> slotPositions[i]
+                    }
+                    slotPositions[i] = if (mapped in valid4 && mapped !in used) mapped else valid4.first { it !in used }
+                    used.add(slotPositions[i])
+                }
+            }
+
+            for (i in 0 until selectedCount) {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding((10 * d).toInt(), (10 * d).toInt(), (10 * d).toInt(), (10 * d).toInt())
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = 12f * d
+                        setColor(Color.parseColor("#F8FAFC"))
+                        setStroke((1f * d).toInt().coerceAtLeast(1), Color.parseColor("#CBD5E1"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = (8 * d).toInt()
+                    }
+                }
+
+                card.addView(TextView(this).apply {
+                    text = "📹 Kamera ${i + 1} RTSP Linki:"
+                    textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#0F172A"))
+                })
+
+                val urlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                val edtUrl = EditText(this).apply {
+                    hint = "rtsp://kullanici:sifre@ip:554/stream1"
+                    inputType = InputType.TYPE_TEXT_VARIATION_URI
+                    setSingleLine(true)
+                    textSize = 13f
+                    setText(slotUrls[i])
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                activeUrlEdits.add(edtUrl)
+
+                val qrSize = (36 * d).toInt()
+                val btnQr = ImageButton(this).apply {
+                    setImageResource(android.R.drawable.ic_menu_camera)
+                    setColorFilter(Color.WHITE)
+                    background = roundedBg(Color.parseColor("#0284C7"), 8f)
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    setPadding((6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
+                    layoutParams = LinearLayout.LayoutParams(qrSize, qrSize).apply { leftMargin = (6 * d).toInt() }
+                    setOnClickListener {
+                        activeUrlInputField = edtUrl
+                        urlQrLauncher.launch(ScanOptions().apply {
+                            setPrompt("Kamera ${i + 1} RTSP QR kodunu okutun")
+                            setBeepEnabled(true)
+                            setOrientationLocked(false)
+                        })
+                    }
+                }
+                urlRow.addView(edtUrl); urlRow.addView(btnQr)
+                card.addView(urlRow)
+
+                if (selectedCount > 1) {
+                    card.addView(TextView(this).apply {
+                        text = "Ekrandaki Konumu:"
+                        textSize = 11.5f; setTextColor(Color.parseColor("#475569"))
+                        setPadding(0, (6 * d).toInt(), 0, (4 * d).toInt())
+                    })
+
+                    val posOptions: List<Pair<String, String>> = if (selectedCount == 2) {
+                        listOf("Üst / Sol" to "top", "Alt / Sağ" to "bottom")
+                    } else {
+                        listOf(
+                            "↖ Sol Üst" to "top_left",
+                            "↗ Sağ Üst" to "top_right",
+                            "↙ Sol Alt" to "bottom_left",
+                            "↘ Sağ Alt" to "bottom_right"
+                        )
+                    }
+
+                    fun buildPosRow(pairs: List<Pair<String, String>>): LinearLayout {
+                        return LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                                bottomMargin = (4 * d).toInt()
+                            }
+                            pairs.forEachIndexed { pIdx, (label, value) ->
+                                val isSelected = slotPositions[i] == value
+                                addView(Button(this@MainActivity).apply {
+                                    text = label
+                                    textSize = 11f
+                                    isAllCaps = false
+                                    typeface = Typeface.DEFAULT_BOLD
+                                    setPadding(4, 0, 4, 0)
+                                    background = roundedBg(if (isSelected) Color.parseColor("#0284C7") else Color.parseColor("#E2E8F0"), 8f)
+                                    setTextColor(if (isSelected) Color.WHITE else Color.parseColor("#334155"))
+                                    layoutParams = LinearLayout.LayoutParams(0, (34 * d).toInt(), 1f).apply {
+                                        if (pIdx < pairs.lastIndex) marginEnd = (6 * d).toInt()
+                                    }
+                                    setOnClickListener {
+                                        syncUrlsFromEdits()
+                                        val prev = slotPositions[i]
+                                        for (other in 0 until selectedCount) {
+                                            if (other != i && slotPositions[other] == value) {
+                                                slotPositions[other] = prev
+                                                break
+                                            }
+                                        }
+                                        slotPositions[i] = value
+                                        renderCameraInputs()
+                                    }
+                                })
+                            }
+                        }
+                    }
+
+                    if (selectedCount == 2) {
+                        card.addView(buildPosRow(posOptions))
+                    } else {
+                        card.addView(buildPosRow(posOptions.subList(0, 2)))
+                        card.addView(buildPosRow(posOptions.subList(2, 4)))
+                    }
+                }
+
+                camerasBox.addView(card)
+            }
+        }
+
+        for (n in 1..4) {
+            val b = Button(this).apply {
+                text = "$n Kamera"
+                textSize = 11.5f
+                isAllCaps = false
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(4, 0, 4, 0)
+                layoutParams = LinearLayout.LayoutParams(0, (38 * d).toInt(), 1f).apply {
+                    if (n < 4) marginEnd = (6 * d).toInt()
+                }
+                setOnClickListener {
+                    syncUrlsFromEdits()
+                    selectedCount = n
+                    updateCountButtonStyles()
+                    renderCameraInputs()
+                }
+            }
+            countBtns.add(b)
+            countRow.addView(b)
+        }
+        root.addView(countRow)
+        root.addView(camerasBox)
+
+        val spThickness = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, rtspDividerThicknessLabels)
+            val idx = rtspDividerThicknessValues.indexOf(existingItem?.rtspDividerThicknessDp ?: 2)
+            setSelection(if (idx >= 0) idx else 1)
+        }
+        val colorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val colorViews = mutableListOf<View>()
+        fun refreshColorSwatches() {
+            for (idx in rtspDividerColors.indices) {
+                val hex = rtspDividerColors[idx].second
+                val selected = hex.equals(selectedColorHex, ignoreCase = true)
+                colorViews[idx].background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor(hex))
+                    setStroke(((if (selected) 3.5f else 1.2f) * d).toInt(), if (selected) Color.parseColor("#0284C7") else Color.parseColor("#94A3B8"))
+                }
+            }
+        }
+        rtspDividerColors.forEach { (name, hex) ->
+            val swatch = View(this).apply {
+                contentDescription = name
+                layoutParams = LinearLayout.LayoutParams((32 * d).toInt(), (32 * d).toInt()).apply { marginEnd = (8 * d).toInt() }
+                setOnClickListener {
+                    selectedColorHex = hex
+                    refreshColorSwatches()
+                }
+            }
+            colorViews.add(swatch)
+            colorRow.addView(swatch)
+        }
+        refreshColorSwatches()
+
+        dividerBox.addView(TextView(this).apply {
+            text = "Bölme Çizgisi Kalınlığı:"
+            textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, (12 * d).toInt(), 0, (4 * d).toInt())
+        })
+        dividerBox.addView(spThickness)
+        dividerBox.addView(TextView(this).apply {
+            text = "Bölme Çizgisi Rengi:"
+            textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, (8 * d).toInt(), 0, (6 * d).toInt())
+        })
+        dividerBox.addView(colorRow)
+        root.addView(dividerBox)
+
+        val edtDur = EditText(this).apply {
+            hint = "0 = Sürekli Açık Kalır"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText((existingItem?.durationSec ?: 0).toString())
+        }
+        val edtWait = EditText(this).apply {
+            hint = "Ara Bekleme (sn)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText((existingItem?.waitAfterSec ?: 0).toString())
+        }
+        val cbAudio = CheckBox(this).apply {
+            text = "🔊 Kamera Sesini Aç"
+            isChecked = existingItem?.rtspAudioEnabled ?: false
+        }
+        val spAnim = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, animOptions)
+            val idx = animValues.indexOf(existingItem?.animation ?: "none")
+            setSelection(if (idx >= 0) idx else animValues.lastIndex)
+        }
+
+        root.addView(TextView(this).apply { text = "Gösterim Süresi (sn) — 0 = Sürekli Açık Kalır:"; setPadding(0, (12 * d).toInt(), 0, 0); textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD })
+        root.addView(edtDur)
+        root.addView(TextView(this).apply { text = "Sonraki Medyaya Geçmeden Bekleme (sn):"; setPadding(0, (8 * d).toInt(), 0, 0); textSize = 12.5f })
+        root.addView(edtWait)
+        root.addView(cbAudio)
+        root.addView(TextView(this).apply { text = "Giriş Animasyonu:"; setPadding(0, (8 * d).toInt(), 0, 0); textSize = 12.5f })
+        root.addView(spAnim)
+
+        updateCountButtonStyles()
+        renderCameraInputs()
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(if (isEdit) "📹 Kamera Yayınını Düzenle (RTSP)" else "📹 Kamera Yayını Ekle (RTSP)")
+            .setView(scrollView)
+            .setPositiveButton(if (isEdit) "Kaydet" else "Ekle ve Yayınla", null)
+            .setNegativeButton("İptal", null)
+            .create()
+
+        dlg.setOnDismissListener { activeUrlInputField = null }
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                syncUrlsFromEdits()
+                val cameras = mutableListOf<RtspCameraSlot>()
+                for (i in 0 until selectedCount) {
+                    val u = slotUrls[i].trim()
+                    if (u.isEmpty()) {
+                        Toast.makeText(this, "Lütfen Kamera ${i + 1} için RTSP URL girin!", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    val normalizedUrl = if (u.contains("://")) u else "rtsp://$u"
+                    val pos = if (selectedCount == 1) "full" else slotPositions[i]
+                    cameras.add(RtspCameraSlot(normalizedUrl, pos))
+                }
+
+                val title = edtTitle.text.toString().trim().ifEmpty {
+                    if (selectedCount == 1) "Kamera Yayını (RTSP)" else "Kamera Yayını ($selectedCount Kamera)"
+                }
+                val dur = edtDur.text.toString().toIntOrNull() ?: 0
+                val wait = edtWait.text.toString().toIntOrNull() ?: 0
+                val anim = animValues[spAnim.selectedItemPosition]
+                val thickDp = rtspDividerThicknessValues[spThickness.selectedItemPosition]
+                val audioOn = cbAudio.isChecked
+
+                if (isEdit && existingItem != null) {
+                    existingItem.fileName = title
+                    existingItem.durationSec = dur
+                    existingItem.waitAfterSec = wait
+                    existingItem.animation = anim
+                    existingItem.rtspCameraCount = selectedCount
+                    existingItem.rtspCameras = cameras
+                    existingItem.rtspDividerThicknessDp = thickDp
+                    existingItem.rtspDividerColor = selectedColorHex
+                    existingItem.rtspAudioEnabled = audioOn
+                } else {
+                    playlist.add(
+                        MediaItemModel(
+                            id = System.currentTimeMillis().toString(),
+                            fileName = title,
+                            type = "rtsp",
+                            durationSec = dur,
+                            waitAfterSec = wait,
+                            animation = anim,
+                            rtspCameraCount = selectedCount,
+                            rtspCameras = cameras,
+                            rtspDividerThicknessDp = thickDp,
+                            rtspDividerColor = selectedColorHex,
+                            rtspAudioEnabled = audioOn
+                        )
+                    )
+                }
+                dlg.dismiss()
+                syncPlaylistToMenuboard()
+            }
+        }
+        dlg.show()
+    }
     private fun roundedBg(colorInt: Int, radiusDp: Float = 12f): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -2116,7 +2517,18 @@ class MainActivity : AppCompatActivity() {
 
             holder.itemView.setOnClickListener { showShareMediaDialog(item) }
 
-            if (item.type == "web") {
+            if (item.type == "rtsp") {
+                holder.txtTypeBadge.text = "RTSP"
+                holder.txtTypeBadge.background = roundedBg(0xFFEA580C.toInt(), 6f)
+                val camCnt = item.rtspCameraCount.coerceIn(1, 4)
+                val durStr = if (item.durationSec > 0) "${item.durationSec}sn" else "Sürekli"
+                val divStr = if (camCnt > 1) " | Çizgi:${item.rtspDividerThicknessDp}dp" else ""
+                val audStr = if (item.rtspAudioEnabled) " | Sesli" else ""
+                holder.txtDetails.text = "$camCnt Kamera | $durStr$divStr$audStr"
+                holder.imgThumb.setImageResource(android.R.drawable.presence_video_online)
+                holder.imgThumb.setBackgroundColor(Color.parseColor(if (isDarkMode) "#431407" else "#FFF7ED"))
+                holder.btnEdit.setOnClickListener { showRtspConfigDialog(existingItem = item) }
+            } else if (item.type == "web") {
                 holder.txtTypeBadge.text = "URL"; holder.txtTypeBadge.background = roundedBg(0xFF0D9488.toInt(), 6f)
                 val spd = scrollSpeedLabels.getOrElse(scrollSpeedValues.indexOf(item.webScrollSpeed ?: "medium")) { "Orta" }
                 val scr = when { item.scrollUntilEnd -> "Sonuna Kadar ($spd)"; item.autoScroll -> "${item.durationSec}sn ($spd)"; else -> "${item.durationSec}sn Sabit" }
