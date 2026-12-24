@@ -67,7 +67,8 @@ import kotlin.math.hypot
 
 data class RtspCameraSlot(
     var url: String = "",
-    var position: String = "top_left"
+    var position: String = "top_left",
+    var scaleMode: String = "fit"
 )
 
 data class DeviceItem(
@@ -196,7 +197,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rvDevices: RecyclerView
     private lateinit var deviceAdapter: DeviceAdapter
     private var deviceList = mutableListOf<DeviceItem>()
+    private var displayedDeviceList = mutableListOf<DeviceItem>()
     private var activeDevice: DeviceItem? = null
+
+    private var filterHideOffline = false
+    private var filterOrientation = "all" // "all", "portrait", "landscape"
+    private var sortDevicesByName = false
+    private var btnDeviceFilter: Button? = null
+    private var cbSortByName: CheckBox? = null
+    private var txtOnlineCounter: TextView? = null
 
     private lateinit var btnToggleScreenShare: Button
     private var uploadProgressBar: ProgressBar? = null
@@ -433,8 +442,13 @@ class MainActivity : AppCompatActivity() {
         val resIdVer = resources.getIdentifier("txtRemoteVersion", "id", packageName)
         if (resIdVer != 0) findViewById<TextView>(resIdVer)?.text = "v$vName"
 
+        val prefs = getSharedPreferences("remote_prefs", Context.MODE_PRIVATE)
+        filterHideOffline = prefs.getBoolean("filter_hide_offline", false)
+        filterOrientation = prefs.getString("filter_orientation", "all") ?: "all"
+        sortDevicesByName = prefs.getBoolean("sort_devices_by_name", false)
+
         hideLegacyMediaParamInputs()
-        injectDeviceBatchButtons()
+        injectDeviceFilterAndSortBar()
         injectAddUrlButton()
         setupDynamicSefimTabAndControls()
         spinnerAnim.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, animOptions)
@@ -442,6 +456,7 @@ class MainActivity : AppCompatActivity() {
         loadSavedDevices(); loadLocalSefimState()
         deviceAdapter = DeviceAdapter(); rvDevices.layoutManager = LinearLayoutManager(this); rvDevices.adapter = deviceAdapter
         mediaAdapter = MediaAdapter(); recyclerViewPlaylist.layoutManager = LinearLayoutManager(this); recyclerViewPlaylist.adapter = mediaAdapter
+        refreshDisplayedDevices()
 
         ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, 0) {
             override fun onMove(rv: RecyclerView, vh: RecyclerView.ViewHolder, target: RecyclerView.ViewHolder): Boolean {
@@ -513,12 +528,12 @@ class MainActivity : AppCompatActivity() {
         val defaultPositions = mutableListOf("top_left", "top_right", "bottom_left", "bottom_right")
         val slotUrls = MutableList(4) { "" }
         val slotPositions = MutableList(4) { idx -> defaultPositions[idx] }
+        val slotScaleModes = MutableList(4) { "fit" }
         existingItem?.rtspCameras?.forEachIndexed { idx, slot ->
             if (idx < 4) {
                 slotUrls[idx] = slot.url
-                if (slot.position.isNotBlank() && slot.position != "full") {
-                    slotPositions[idx] = slot.position
-                }
+                if (slot.position.isNotBlank() && slot.position != "full") slotPositions[idx] = slot.position
+                if (slot.scaleMode in setOf("fit", "crop", "stretch")) slotScaleModes[idx] = slot.scaleMode
             }
         }
         var selectedColorHex = existingItem?.rtspDividerColor ?: "#FFFFFF"
@@ -572,6 +587,8 @@ class MainActivity : AppCompatActivity() {
                     used.add(slotPositions[i])
                 }
             }
+
+            val scaleOptions = listOf("Sığdır" to "fit", "Doldur" to "crop", "Yay" to "stretch")
 
             for (i in 0 until selectedCount) {
                 val card = LinearLayout(this).apply {
@@ -685,6 +702,35 @@ class MainActivity : AppCompatActivity() {
                         card.addView(buildPosRow(posOptions.subList(2, 4)))
                     }
                 }
+
+                // Görünüm Biçimi (Sığdır / Doldur / Yay)
+                card.addView(TextView(this).apply {
+                    text = "Görünüm Biçimi:"
+                    textSize = 11.5f; setTextColor(Color.parseColor("#475569"))
+                    setPadding(0, (6 * d).toInt(), 0, (4 * d).toInt())
+                })
+                val scaleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                scaleOptions.forEachIndexed { sIdx, (label, value) ->
+                    val isSel = slotScaleModes[i] == value
+                    scaleRow.addView(Button(this).apply {
+                        text = label
+                        textSize = 11f
+                        isAllCaps = false
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(4, 0, 4, 0)
+                        background = roundedBg(if (isSel) Color.parseColor("#0D9488") else Color.parseColor("#E2E8F0"), 8f)
+                        setTextColor(if (isSel) Color.WHITE else Color.parseColor("#334155"))
+                        layoutParams = LinearLayout.LayoutParams(0, (32 * d).toInt(), 1f).apply {
+                            if (sIdx < scaleOptions.lastIndex) marginEnd = (6 * d).toInt()
+                        }
+                        setOnClickListener {
+                            syncUrlsFromEdits()
+                            slotScaleModes[i] = value
+                            renderCameraInputs()
+                        }
+                    })
+                }
+                card.addView(scaleRow)
 
                 camerasBox.addView(card)
             }
@@ -810,7 +856,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val normalizedUrl = if (u.contains("://")) u else "rtsp://$u"
                     val pos = if (selectedCount == 1) "full" else slotPositions[i]
-                    cameras.add(RtspCameraSlot(normalizedUrl, pos))
+                    cameras.add(RtspCameraSlot(normalizedUrl, pos, slotScaleModes[i]))
                 }
 
                 val title = edtTitle.text.toString().trim().ifEmpty {
@@ -912,6 +958,7 @@ class MainActivity : AppCompatActivity() {
         vById("bottomNavDivider")?.setBackgroundColor(divColor)
         txtActiveDeviceName.setTextColor(txtPrimary)
         (vById("btnSupportCall") as? TextView)?.setTextColor(txtMuted)
+        cbSortByName?.setTextColor(txtPrimary)
 
         (vById("btnThemeToggle") as? TextView)?.apply {
             text = if (isDarkMode) "☀️" else "🌙"
@@ -930,20 +977,20 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {}
 
         switchTab(currentTabIndex)
-        if (::deviceAdapter.isInitialized) deviceAdapter.notifyDataSetChanged()
+        refreshDisplayedDevices()
         if (::mediaAdapter.isInitialized) mediaAdapter.notifyDataSetChanged()
     }
 
-    private fun injectDeviceBatchButtons() {
+    private fun injectDeviceFilterAndSortBar() {
         val parentLayout = rvDevices.parent as? LinearLayout ?: return
         val rvIdx = parentLayout.indexOfChild(rvDevices)
         if (rvIdx < 0) return
 
         val density = resources.displayMetrics.density
         val gapPx = (6 * density).toInt()
-        val btnHeightPx = (40 * density).toInt()
+        val barHeightPx = (38 * density).toInt()
 
-        val batchRow = LinearLayout(this).apply {
+        val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -952,33 +999,171 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val btnFilter = Button(this).apply {
+            text = "🔽 Filtre"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = roundedBg(Color.parseColor("#475569"), 10f)
+            setPadding((12 * density).toInt(), 0, (12 * density).toInt(), 0)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, barHeightPx).apply { marginEnd = gapPx }
+            setOnClickListener { showDeviceFilterDialog() }
+        }
+        btnDeviceFilter = btnFilter
+
+        val cbSort = CheckBox(this).apply {
+            text = "Ada göre sırala"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            isChecked = sortDevicesByName
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gapPx }
+            setOnCheckedChangeListener { _, isChecked ->
+                sortDevicesByName = isChecked
+                getSharedPreferences("remote_prefs", Context.MODE_PRIVATE).edit().putBoolean("sort_devices_by_name", isChecked).apply()
+                refreshDisplayedDevices()
+            }
+        }
+        cbSortByName = cbSort
+
+        val counter = TextView(this).apply {
+            text = "0/0 Online"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#166534"))
+            background = roundedBg(Color.parseColor("#DCFCE7"), 8f)
+            setPadding((8 * density).toInt(), (4 * density).toInt(), (8 * density).toInt(), (4 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        txtOnlineCounter = counter
+
+        bar.addView(btnFilter)
+        bar.addView(cbSort)
+        bar.addView(counter)
+        parentLayout.addView(bar, rvIdx)
+    }
+
+    private fun showDeviceFilterDialog() {
+        val d = resources.displayMetrics.density
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * d).toInt(), (14 * d).toInt(), (20 * d).toInt(), (8 * d).toInt())
+        }
+
+        val cbHideOffline = CheckBox(this).apply {
+            text = "Çevrimdışı cihazları gizle"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            isChecked = filterHideOffline
+        }
+
+        val oriLabels = arrayOf("Tüm Ekranlar", "📱 Sadece Dikey (9:16)", "📺 Sadece Yatay TV (16:9)")
+        val oriValues = arrayOf("all", "portrait", "landscape")
+        val spOrientation = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, oriLabels)
+            val idx = oriValues.indexOf(filterOrientation)
+            setSelection(if (idx >= 0) idx else 0)
+        }
+
+        val offlineCount = deviceList.count { !it.isOnline }
         val btnClearOffline = Button(this).apply {
-            text = "🧹 Offline Temizle"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
+            text = "🧹 Çevrimdışı Kayıtları Temizle ($offlineCount)"
+            textSize = 12.5f
             isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            background = roundedBg(Color.parseColor("#546E7A"), 12f)
-            setPadding(8, 0, 8, 0)
-            layoutParams = LinearLayout.LayoutParams(0, btnHeightPx, 1f).apply { marginEnd = gapPx }
-            setOnClickListener { clearOfflineDevices() }
+            background = roundedBg(if (offlineCount > 0) Color.parseColor("#DC2626") else Color.parseColor("#94A3B8"), 10f)
+            isEnabled = offlineCount > 0
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (42 * d).toInt()).apply {
+                topMargin = (14 * d).toInt()
+            }
         }
 
-        val btnUpdateAll = Button(this).apply {
-            text = "⬇️ Tümünü Güncelle"
-            textSize = 12f
+        layout.addView(cbHideOffline)
+        layout.addView(TextView(this).apply {
+            text = "Ekran Yönüne Göre Filtrele:"
+            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = roundedBg(Color.parseColor("#0284C7"), 12f)
-            setPadding(8, 0, 8, 0)
-            layoutParams = LinearLayout.LayoutParams(0, btnHeightPx, 1f)
-            setOnClickListener { updateAllOnlineMenuboards() }
+            setPadding(0, (12 * d).toInt(), 0, (4 * d).toInt())
+        })
+        layout.addView(spOrientation)
+        layout.addView(btnClearOffline)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("🔽 Cihaz Filtreleri")
+            .setView(layout)
+            .setPositiveButton("Uygula") { _, _ ->
+                filterHideOffline = cbHideOffline.isChecked
+                filterOrientation = oriValues[spOrientation.selectedItemPosition]
+                getSharedPreferences("remote_prefs", Context.MODE_PRIVATE).edit()
+                    .putBoolean("filter_hide_offline", filterHideOffline)
+                    .putString("filter_orientation", filterOrientation)
+                    .apply()
+                refreshDisplayedDevices()
+            }
+            .setNeutralButton("Sıfırla") { _, _ ->
+                filterHideOffline = false
+                filterOrientation = "all"
+                getSharedPreferences("remote_prefs", Context.MODE_PRIVATE).edit()
+                    .putBoolean("filter_hide_offline", false)
+                    .putString("filter_orientation", "all")
+                    .apply()
+                refreshDisplayedDevices()
+            }
+            .setNegativeButton("İptal", null)
+            .create()
+
+        btnClearOffline.setOnClickListener {
+            dlg.dismiss()
+            clearOfflineDevices()
+        }
+        dlg.show()
+    }
+
+    private fun refreshDisplayedDevices() {
+        val onlineCount = deviceList.count { it.isOnline }
+        val totalCount = deviceList.size
+
+        txtOnlineCounter?.apply {
+            text = "$onlineCount/$totalCount Online"
+            if (onlineCount > 0) {
+                setTextColor(if (isDarkMode) Color.parseColor("#86EFAC") else Color.parseColor("#166534"))
+                background = roundedBg(if (isDarkMode) Color.parseColor("#14532D") else Color.parseColor("#DCFCE7"), 8f)
+            } else {
+                setTextColor(if (isDarkMode) Color.parseColor("#FCA5A5") else Color.parseColor("#991B1B"))
+                background = roundedBg(if (isDarkMode) Color.parseColor("#7F1D1D") else Color.parseColor("#FEE2E2"), 8f)
+            }
         }
 
-        batchRow.addView(btnClearOffline)
-        batchRow.addView(btnUpdateAll)
-        parentLayout.addView(batchRow, rvIdx)
+        var activeFilters = 0
+        if (filterHideOffline) activeFilters++
+        if (filterOrientation != "all") activeFilters++
+
+        btnDeviceFilter?.apply {
+            text = if (activeFilters > 0) "🔽 Filtre ($activeFilters)" else "🔽 Filtre"
+            background = roundedBg(
+                if (activeFilters > 0) Color.parseColor("#0284C7")
+                else if (isDarkMode) Color.parseColor("#334155")
+                else Color.parseColor("#475569"),
+                10f
+            )
+        }
+
+        val filtered = deviceList.filter { dev ->
+            val okOnline = !filterHideOffline || dev.isOnline
+            val devOri = if (dev.orientation == "landscape") "landscape" else "portrait"
+            val okOri = filterOrientation == "all" || devOri == filterOrientation
+            okOnline && okOri
+        }
+
+        displayedDeviceList.clear()
+        if (sortDevicesByName) {
+            displayedDeviceList.addAll(filtered.sortedBy { it.nameTag.lowercase(java.util.Locale("tr", "TR")) })
+        } else {
+            displayedDeviceList.addAll(filtered.sortedByDescending { it.isOnline })
+        }
+
+        if (::deviceAdapter.isInitialized) deviceAdapter.notifyDataSetChanged()
     }
 
     private fun clearOfflineDevices() {
@@ -1000,32 +1185,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         saveDevices()
-        deviceAdapter.notifyDataSetChanged()
+        refreshDisplayedDevices()
         Toast.makeText(this, "🧹 $offlineCount çevrimdışı cihaz temizlendi.", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun updateAllOnlineMenuboards() {
-        val onlineDevices = deviceList.filter { it.isOnline }
-        if (onlineDevices.isEmpty()) {
-            Toast.makeText(this, "Güncellenecek online Menuboard bulunamadı!", Toast.LENGTH_SHORT).show()
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("⬇️ Tüm Menuboardları Güncelle")
-            .setMessage("Online olan ${onlineDevices.size} cihazda güncelleme kontrolü başlatılsın mı?\n\nGüncel olmayan cihazlar yeni sürümü otomatik indirip kurulum ekranını açacaktır.")
-            .setPositiveButton("Başlat") { _, _ ->
-                onlineDevices.forEach { dev ->
-                    httpClient.newCall(
-                        Request.Builder().url("http://${dev.host}/api/update/check").post("".toRequestBody(null)).build()
-                    ).enqueue(object : Callback {
-                        override fun onFailure(call: Call, e: IOException) {}
-                        override fun onResponse(call: Call, response: Response) { response.close() }
-                    })
-                }
-                Toast.makeText(this, "⬇️ ${onlineDevices.size} cihaza güncelleme komutu gönderildi!", Toast.LENGTH_LONG).show()
-            }
-            .setNegativeButton("İptal", null)
-            .show()
     }
 
     private fun showShareMediaDialog(item: MediaItemModel) {
@@ -1735,7 +1896,13 @@ class MainActivity : AppCompatActivity() {
             override fun onFailure(call: Call, e: IOException) { runOnUiThread { Toast.makeText(this@MainActivity, "Yön değiştirme komutu gönderilemedi!", Toast.LENGTH_SHORT).show() } }
             override fun onResponse(call: Call, response: Response) {
                 val ok = response.isSuccessful; response.close()
-                if (ok) { device.orientation = newMode; saveDevices(); runOnUiThread { Toast.makeText(this@MainActivity, if (newMode == "landscape") "📺 TV Modu (16:9 Yatay) aktif!" else "📱 Dikey Mod (9:16) aktif!", Toast.LENGTH_SHORT).show() } }
+                if (ok) {
+                    device.orientation = newMode; saveDevices()
+                    runOnUiThread {
+                        refreshDisplayedDevices()
+                        Toast.makeText(this@MainActivity, if (newMode == "landscape") "📺 TV Modu (16:9 Yatay) aktif!" else "📱 Dikey Mod (9:16) aktif!", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         })
     }
@@ -2072,7 +2239,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onFailure(call: Call, e: IOException) {
                     if (now - dev.lastSeenMs > 10000L) dev.isOnline = false
                     if (activeDevice?.id == dev.id) updateConnectionUi(dev.isOnline)
-                    runOnUiThread { deviceAdapter.notifyDataSetChanged() }
+                    runOnUiThread { refreshDisplayedDevices() }
                 }
                 override fun onResponse(call: Call, response: Response) {
                     val ok = response.isSuccessful
@@ -2085,7 +2252,7 @@ class MainActivity : AppCompatActivity() {
                             if (remoteId.isNotEmpty() && remoteId != dev.id) {
                                 dev.isOnline = false
                                 if (activeDevice?.id == dev.id) updateConnectionUi(false)
-                                runOnUiThread { deviceAdapter.notifyDataSetChanged() }
+                                runOnUiThread { refreshDisplayedDevices() }
                                 return
                             }
                             dev.isOnline = true
@@ -2109,7 +2276,7 @@ class MainActivity : AppCompatActivity() {
                         val wasDisc = !isConnected; updateConnectionUi(dev.isOnline)
                         if (dev.isOnline && (wasDisc || playlist.isEmpty())) { fetchPlaylist(); syncSefimBackupWithMenuboard() }
                     }
-                    runOnUiThread { deviceAdapter.notifyDataSetChanged() }
+                    runOnUiThread { refreshDisplayedDevices() }
                 }
             })
         }
@@ -2199,7 +2366,7 @@ class MainActivity : AppCompatActivity() {
             existing = DeviceItem(id, host, tag, isOnline = online, lastSeenMs = if (online) now else 0L)
             deviceList.add(existing)
         }
-        saveDevices(); deviceAdapter.notifyDataSetChanged()
+        saveDevices(); refreshDisplayedDevices()
         if (activeDevice?.id == id) {
             activeDevice?.host = host; activeDevice?.isOnline = online
             txtActiveDeviceName.text = "Aktif: ${activeDevice?.nameTag} ($host)"; updateConnectionUi(online)
@@ -2234,7 +2401,7 @@ class MainActivity : AppCompatActivity() {
             txtActiveDeviceName.text = "Aktif: ${device.nameTag} (${device.host})"
             updateConnectionUi(device.isOnline)
             playlist.clear(); mediaAdapter.notifyDataSetChanged()
-            saveDevices(); deviceAdapter.notifyDataSetChanged()
+            saveDevices(); refreshDisplayedDevices()
             checkAllDevicesStatus()
             if (device.isOnline) syncSefimBackupWithMenuboard()
         } catch (_: Exception) {}
@@ -2337,7 +2504,7 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this).setTitle("Nametag Belirle").setView(input).setPositiveButton("Kaydet") { _, _ ->
             val newTag = input.text.toString().trim()
             if (newTag.isNotEmpty()) {
-                device.nameTag = newTag; saveDevices(); deviceAdapter.notifyDataSetChanged()
+                device.nameTag = newTag; saveDevices(); refreshDisplayedDevices()
                 if (activeDevice?.id == device.id) txtActiveDeviceName.text = "Aktif: ${device.nameTag} (${device.host})"
                 httpClient.newCall(Request.Builder().url("http://${device.host}/api/tag?tag=${Uri.encode(newTag)}").post("".toRequestBody(null)).build()).enqueue(object : Callback { override fun onFailure(call: Call, e: IOException) {}; override fun onResponse(call: Call, response: Response) { response.close() } })
             }
@@ -2416,7 +2583,7 @@ class MainActivity : AppCompatActivity() {
                 val existingId = resources.getIdentifier("btnDeviceSettings", "id", packageName)
                 val existingBtn = if (existingId != 0) v.findViewById<View>(existingId) else null
                 if (existingBtn is Button) btnDynamicSettings = existingBtn
-                else if (existingBtn != null) existingBtn.setOnClickListener { val p = adapterPosition; if (p != RecyclerView.NO_POSITION && p < deviceList.size) showDeviceAdvancedMenu(deviceList[p]) }
+                else if (existingBtn != null) existingBtn.setOnClickListener { val p = adapterPosition; if (p != RecyclerView.NO_POSITION && p < displayedDeviceList.size) showDeviceAdvancedMenu(displayedDeviceList[p]) }
                 else if (rowLayout != null) {
                     val b = Button(v.context).apply { text = "⚙️ Ayarlar"; textSize = 12f; isAllCaps = false; setTextColor(Color.WHITE); background = roundedBg(Color.parseColor("#0284C7"), 12f); layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 92).apply { leftMargin = 8; rightMargin = 4 } }
                     rowLayout.addView(b, (rowLayout.indexOfChild(btnFindDevice) + 1).coerceAtMost(rowLayout.childCount)); btnDynamicSettings = b
@@ -2425,7 +2592,7 @@ class MainActivity : AppCompatActivity() {
         }
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = DeviceViewHolder(LayoutInflater.from(parent.context).inflate(R.layout.item_device, parent, false))
         override fun onBindViewHolder(holder: DeviceViewHolder, position: Int) {
-            val dev = deviceList.getOrNull(position) ?: return
+            val dev = displayedDeviceList.getOrNull(position) ?: return
             holder.itemView.background = cardBg()
             holder.txtDeviceTag.setTextColor(if (isDarkMode) Color.parseColor("#F8FAFC") else Color.parseColor("#0F172A"))
             holder.txtDeviceIp.setTextColor(if (isDarkMode) Color.parseColor("#94A3B8") else Color.parseColor("#64748B"))
@@ -2447,19 +2614,17 @@ class MainActivity : AppCompatActivity() {
             holder.btnFindDevice.setOnClickListener { toggleFindDevice(dev) }
             holder.btnDynamicSettings?.setOnClickListener { showDeviceAdvancedMenu(dev) }
             holder.btnDeleteDevice.setOnClickListener {
-                val pos = holder.adapterPosition
-                if (pos == RecyclerView.NO_POSITION || pos >= deviceList.size) return@setOnClickListener
                 AlertDialog.Builder(this@MainActivity).setTitle("Cihazı Kaldır").setMessage("${dev.nameTag} silinsin mi?").setPositiveButton("Kaldır") { _, _ ->
-                    if (pos < deviceList.size) deviceList.removeAt(pos)
+                    deviceList.removeAll { it.id == dev.id }
                     if (activeDevice?.id == dev.id) {
                         activeDevice = deviceList.firstOrNull()
                         if (activeDevice != null) selectDevice(activeDevice!!) else { txtActiveDeviceName.text = "Seçili Cihaz Yok"; playlist.clear(); mediaAdapter.notifyDataSetChanged() }
                     }
-                    saveDevices(); notifyDataSetChanged()
+                    saveDevices(); refreshDisplayedDevices()
                 }.setNegativeButton("İptal", null).show()
             }
         }
-        override fun getItemCount(): Int = deviceList.size
+        override fun getItemCount(): Int = displayedDeviceList.size
     }
 
     inner class MediaAdapter : RecyclerView.Adapter<MediaAdapter.MediaViewHolder>() {
