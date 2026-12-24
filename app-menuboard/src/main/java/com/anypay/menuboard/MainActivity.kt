@@ -47,6 +47,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
@@ -54,7 +55,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.PlayerView
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -94,6 +98,11 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
+data class RtspCameraSlot(
+    var url: String = "",
+    var position: String = "top_left"
+)
+
 data class MediaItemModel(
     val id: String = UUID.randomUUID().toString(),
     val fileName: String = "",
@@ -120,6 +129,11 @@ data class MediaItemModel(
     val igMediaFilter: String? = "all",
     val igSlideSec: Int = 8,
     val igAudioEnabled: Boolean = false,
+    val rtspCameraCount: Int = 1,
+    val rtspCameras: List<RtspCameraSlot>? = null,
+    val rtspDividerThicknessDp: Int = 2,
+    val rtspDividerColor: String? = "#FFFFFF",
+    val rtspAudioEnabled: Boolean = false,
     val isHidden: Boolean = false,
     var fileSizeBytes: Long = 0L,
     var fileDurationSec: Int = 0
@@ -486,6 +500,11 @@ class MainActivity : AppCompatActivity() {
         checkInternetAndStartOnlineItem(pending)
     }
 
+    // RTSP Çoklu Kamera Bölünmüş Ekran Bileşenleri
+    private lateinit var rtspContainer: FrameLayout
+    private val rtspPlayers = mutableListOf<ExoPlayer>()
+    private val rtspRetryRunnables = mutableListOf<Runnable>()
+
     private var activeWebItem: MediaItemModel? = null
     private var webScrollActive = false
     private var webScrollBottomStrikes = 0
@@ -707,6 +726,7 @@ class MainActivity : AppCompatActivity() {
         updateWelcomeScreenLayout()
         setupBlurBackgroundAndVideoSurface()
         setupWebPlayerAndQrOverlay()
+        setupRtspContainer()
         setupInternetWaitOverlay()
 
         val rootFrame = mediaContainer.parent as? FrameLayout ?: mediaContainer
@@ -743,6 +763,278 @@ class MainActivity : AppCompatActivity() {
         startUdpPeerListener()
         handler.post(ipCheckRunnable)
         checkForUpdate(manualTrigger = false)
+    }
+
+    private fun setupRtspContainer() {
+        rtspContainer = FrameLayout(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.BLACK)
+        }
+        mediaContainer.addView(
+            rtspContainer,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+    }
+
+    private fun stopRtspPlayback() {
+        rtspRetryRunnables.forEach { handler.removeCallbacks(it) }
+        rtspRetryRunnables.clear()
+        rtspPlayers.forEach { p ->
+            try {
+                p.stop()
+                p.release()
+            } catch (_: Exception) {}
+        }
+        rtspPlayers.clear()
+        if (::rtspContainer.isInitialized) {
+            rtspContainer.removeAllViews()
+            rtspContainer.visibility = View.GONE
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun startRtspPlayback(item: MediaItemModel) {
+        stopRtspPlayback()
+        exoPlayer?.stop()
+        bgBlurImageView.visibility = View.GONE
+        videoTextureView.visibility = View.GONE
+        playerView.visibility = View.GONE
+        imageView.visibility = View.GONE
+        webView.stopLoading()
+        webView.visibility = View.GONE
+        webQrContainer.visibility = View.GONE
+        internetWaitOverlay.visibility = View.GONE
+
+        val rawCams = item.rtspCameras.orEmpty().filter { it.url.isNotBlank() }
+        val cameras = if (rawCams.isNotEmpty()) rawCams
+        else if (item.fileName.startsWith("rtsp://", ignoreCase = true)) listOf(RtspCameraSlot(item.fileName, "full"))
+        else emptyList()
+
+        if (cameras.isEmpty()) {
+            scheduleNextMedia()
+            return
+        }
+
+        val camCount = item.rtspCameraCount.coerceIn(1, 4).coerceAtLeast(cameras.size.coerceAtMost(4))
+        val dividerColor = try {
+            Color.parseColor((item.rtspDividerColor ?: "#FFFFFF").trim())
+        } catch (_: Exception) {
+            Color.WHITE
+        }
+        val thicknessPx = (item.rtspDividerThicknessDp.coerceIn(0, 20) * resources.displayMetrics.density).toInt()
+        val audioEnabled = item.rtspAudioEnabled
+
+        rtspContainer.setBackgroundColor(dividerColor)
+        rtspContainer.visibility = View.VISIBLE
+
+        fun makeDivider(horizontal: Boolean): View = View(this).apply {
+            setBackgroundColor(dividerColor)
+            layoutParams = if (horizontal) {
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, thicknessPx)
+            } else {
+                LinearLayout.LayoutParams(thicknessPx, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
+        }
+
+        if (camCount == 1) {
+            val cell = createRtspCellView(cameras.first(), audioEnabled)
+            rtspContainer.addView(cell, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        } else if (camCount == 2) {
+            val isLandscape = screenOrientationMode == "landscape"
+            val slot0Pos = setOf("top", "left", "top_left")
+            val slot1Pos = setOf("bottom", "right", "bottom_right")
+            var cam0: RtspCameraSlot? = null
+            var cam1: RtspCameraSlot? = null
+            val unassigned = mutableListOf<RtspCameraSlot>()
+            for (c in cameras.take(2)) {
+                val p = c.position.lowercase()
+                if (p in slot0Pos && cam0 == null) cam0 = c
+                else if (p in slot1Pos && cam1 == null) cam1 = c
+                else unassigned.add(c)
+            }
+            for (c in unassigned) {
+                if (cam0 == null) cam0 = c else if (cam1 == null) cam1 = c
+            }
+
+            val split = LinearLayout(this).apply {
+                orientation = if (isLandscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                setBackgroundColor(dividerColor)
+            }
+            val lpCell = if (isLandscape) LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            else LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+
+            split.addView(createRtspCellView(cam0, audioEnabled), lpCell)
+            if (thicknessPx > 0) split.addView(makeDivider(horizontal = !isLandscape))
+            split.addView(createRtspCellView(cam1, audioEnabled), lpCell)
+
+            rtspContainer.addView(split, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        } else {
+            // 3 veya 4 Kamera -> 2x2 Izgara (Sol Üst, Sağ Üst, Sol Alt, Sağ Alt)
+            val slots = linkedMapOf<String, RtspCameraSlot?>(
+                "top_left" to null,
+                "top_right" to null,
+                "bottom_left" to null,
+                "bottom_right" to null
+            )
+            val unassigned = mutableListOf<RtspCameraSlot>()
+            for (c in cameras.take(4)) {
+                val key = when (c.position.lowercase()) {
+                    "top_left", "top", "left" -> "top_left"
+                    "top_right" -> "top_right"
+                    "bottom_left" -> "bottom_left"
+                    "bottom_right", "bottom", "right" -> "bottom_right"
+                    else -> ""
+                }
+                if (key.isNotEmpty() && slots[key] == null) slots[key] = c
+                else unassigned.add(c)
+            }
+            for (c in unassigned) {
+                val freeKey = slots.entries.firstOrNull { it.value == null }?.key
+                if (freeKey != null) slots[freeKey] = c
+            }
+
+            val outer = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(dividerColor)
+            }
+            val row1 = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundColor(dividerColor)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            }
+            val row2 = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundColor(dividerColor)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            }
+            val lpGridCell = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+
+            row1.addView(createRtspCellView(slots["top_left"], audioEnabled), lpGridCell)
+            if (thicknessPx > 0) row1.addView(makeDivider(horizontal = false))
+            row1.addView(createRtspCellView(slots["top_right"], audioEnabled), lpGridCell)
+
+            row2.addView(createRtspCellView(slots["bottom_left"], audioEnabled), lpGridCell)
+            if (thicknessPx > 0) row2.addView(makeDivider(horizontal = false))
+            row2.addView(createRtspCellView(slots["bottom_right"], audioEnabled), lpGridCell)
+
+            outer.addView(row1)
+            if (thicknessPx > 0) outer.addView(makeDivider(horizontal = true))
+            outer.addView(row2)
+
+            rtspContainer.addView(outer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+
+        applyTransitionAnimation(item.animation)
+        if (item.durationSec > 0) {
+            handler.postDelayed(mediaEndRunnable, item.durationSec * 1000L)
+        }
+        bringOverlaysToFront()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun createRtspCellView(camera: RtspCameraSlot?, audioEnabled: Boolean): FrameLayout {
+        val cell = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            clipChildren = true
+            clipToPadding = true
+        }
+        val url = camera?.url?.trim() ?: ""
+        if (url.isEmpty()) return cell
+
+        val textureView = TextureView(this)
+        cell.addView(textureView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+
+        val statusTxt = TextView(this).apply {
+            text = "📹 Bağlanıyor..."
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.argb(140, 0, 0, 0))
+            setPadding(16, 8, 16, 8)
+        }
+        cell.addView(statusTxt, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+
+        var vidW = 0
+        var vidH = 0
+        fun fitTexture() {
+            val cw = cell.width
+            val ch = cell.height
+            if (cw <= 0 || ch <= 0 || vidW <= 0 || vidH <= 0) return
+            val vRatio = vidW.toFloat() / vidH.toFloat()
+            val cRatio = cw.toFloat() / ch.toFloat()
+            val tw: Int
+            val th: Int
+            if (vRatio > cRatio) { tw = cw; th = (cw / vRatio).toInt() }
+            else { th = ch; tw = (ch * vRatio).toInt() }
+            textureView.layoutParams = FrameLayout.LayoutParams(tw, th, Gravity.CENTER)
+        }
+        cell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitTexture() }
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1500, 3500, 500, 1000)
+            .build()
+        val player = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
+            .build()
+        player.volume = if (audioEnabled) 1.0f else 0.0f
+        player.setVideoTextureView(textureView)
+        rtspPlayers.add(player)
+
+        var useTcp = true
+        fun prepareStream() {
+            try {
+                val mediaSource = RtspMediaSource.Factory()
+                    .setForceUseRtpTcp(useTcp)
+                    .setTimeoutMs(8000L)
+                    .createMediaSource(MediaItem.fromUri(url))
+                player.setMediaSource(mediaSource)
+                player.prepare()
+                player.playWhenReady = true
+            } catch (_: Exception) {
+                statusTxt.text = "⚠️ RTSP Hatası"
+                statusTxt.visibility = View.VISIBLE
+            }
+        }
+
+        val retryRunnable = Runnable {
+            if (!isScreenSharing && rtspPlayers.contains(player)) {
+                statusTxt.text = "🔄 Yeniden bağlanıyor..."
+                statusTxt.visibility = View.VISIBLE
+                useTcp = !useTcp
+                prepareStream()
+            }
+        }
+        rtspRetryRunnables.add(retryRunnable)
+
+        player.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    vidW = (videoSize.width * videoSize.pixelWidthHeightRatio).toInt()
+                    vidH = videoSize.height
+                    fitTexture()
+                }
+            }
+            override fun onRenderedFirstFrame() {
+                statusTxt.visibility = View.GONE
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    statusTxt.visibility = View.GONE
+                } else if (state == Player.STATE_ENDED) {
+                    handler.removeCallbacks(retryRunnable)
+                    handler.postDelayed(retryRunnable, 3000L)
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                statusTxt.text = "🔄 Bağlantı bekleniyor..."
+                statusTxt.visibility = View.VISIBLE
+                handler.removeCallbacks(retryRunnable)
+                handler.postDelayed(retryRunnable, 4000L)
+            }
+        })
+
+        prepareStream()
+        return cell
     }
 
     private fun setupInternetWaitOverlay() {
@@ -803,6 +1095,7 @@ class MainActivity : AppCompatActivity() {
                     loadOnlineWebOrInstagramItem(item)
                 } else {
                     exoPlayer?.stop()
+                    stopRtspPlayback()
                     bgBlurImageView.visibility = View.GONE
                     videoTextureView.visibility = View.GONE
                     playerView.visibility = View.GONE
@@ -821,7 +1114,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadOnlineWebOrInstagramItem(item: MediaItemModel) {
         if (item.type == "instagram") {
-            exoPlayer?.stop(); bgBlurImageView.visibility = View.GONE; videoTextureView.visibility = View.GONE; playerView.visibility = View.GONE; imageView.visibility = View.GONE; webQrContainer.visibility = View.GONE; webView.visibility = View.VISIBLE
+            exoPlayer?.stop(); stopRtspPlayback(); bgBlurImageView.visibility = View.GONE; videoTextureView.visibility = View.GONE; playerView.visibility = View.GONE; imageView.visibility = View.GONE; webQrContainer.visibility = View.GONE; webView.visibility = View.VISIBLE
             activeWebItem = item
             val prefs = getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE)
             val savedCookie = prefs.getString("ig_cookie", "") ?: ""; val savedUa = prefs.getString("ig_ua", "") ?: ""
@@ -841,7 +1134,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (item.type == "web") {
-            exoPlayer?.stop(); bgBlurImageView.visibility = View.GONE; videoTextureView.visibility = View.GONE; playerView.visibility = View.GONE; imageView.visibility = View.GONE; webView.visibility = View.VISIBLE
+            exoPlayer?.stop(); stopRtspPlayback(); bgBlurImageView.visibility = View.GONE; videoTextureView.visibility = View.GONE; playerView.visibility = View.GONE; imageView.visibility = View.GONE; webView.visibility = View.VISIBLE
             activeWebItem = item
             val targetUrl = if (item.fileName.startsWith("http://") || item.fileName.startsWith("https://")) item.fileName else "https://${item.fileName}"
             webView.setInitialScale(if (item.webZoomPercent in 25..300) item.webZoomPercent else 100)
@@ -888,7 +1181,8 @@ class MainActivity : AppCompatActivity() {
 
                 val alreadyExists = targetPlaylist.any {
                     it.type.equals(item.type, ignoreCase = true) &&
-                        it.fileName.equals(item.fileName, ignoreCase = true)
+                        it.fileName.equals(item.fileName, ignoreCase = true) &&
+                        it.type != "rtsp"
                 }
                 if (alreadyExists) {
                     successCount++
@@ -1078,7 +1372,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "🔄 Menuboard yeniden başlatılıyor...", Toast.LENGTH_SHORT).show()
             handler.postDelayed({
                 try {
-                    isBroadcasting = false; udpPeerSocket?.close(); httpServer?.stop(); exoPlayer?.release()
+                    isBroadcasting = false; udpPeerSocket?.close(); httpServer?.stop(); stopRtspPlayback(); exoPlayer?.release()
                     val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
                     startActivity(Intent.makeRestartActivityTask(launchIntent?.component))
                     Runtime.getRuntime().exit(0)
@@ -1821,6 +2115,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(videoWatchdogRunnable); handler.removeCallbacks(internetRetryRunnable)
         pendingOnlineItem = null
         if (::internetWaitOverlay.isInitialized) internetWaitOverlay.visibility = View.GONE
+        stopRtspPlayback()
         lastVideoPositionMs = -1L; videoStallStrikes = 0
         igPostUrls.clear(); webScrollActive = false; webScrollBottomStrikes = 0; activeWebItem = null
         exoPlayer?.stop(); exoPlayer?.clearMediaItems()
@@ -1863,6 +2158,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(videoWatchdogRunnable); handler.removeCallbacks(internetRetryRunnable)
         pendingOnlineItem = null
         if (::internetWaitOverlay.isInitialized) internetWaitOverlay.visibility = View.GONE
+        stopRtspPlayback()
         lastVideoPositionMs = -1L; videoStallStrikes = 0
         igPostUrls.clear(); webScrollActive = false; webScrollBottomStrikes = 0; activeWebItem = null
 
@@ -1870,6 +2166,11 @@ class MainActivity : AppCompatActivity() {
         if (activeList.isEmpty()) { showQrOverlay(); return }
         currentIndex = index % activeList.size
         val item = activeList[currentIndex]
+
+        if (item.type == "rtsp") {
+            startRtspPlayback(item)
+            return
+        }
 
         if (item.type == "instagram" || item.type == "web") {
             checkInternetAndStartOnlineItem(item)
@@ -2320,6 +2621,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(ipCheckRunnable); handler.removeCallbacks(webScrollRunnable)
         handler.removeCallbacks(igSafetyRunnable); handler.removeCallbacks(videoBlurRunnable)
         handler.removeCallbacks(videoWatchdogRunnable); handler.removeCallbacks(internetRetryRunnable)
+        stopRtspPlayback()
         internetCheckExecutor.shutdownNow()
         blurExecutor.shutdownNow(); httpServer?.stop(); exoPlayer?.release()
     }
