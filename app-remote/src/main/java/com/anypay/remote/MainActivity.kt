@@ -68,7 +68,9 @@ import kotlin.math.hypot
 data class RtspCameraSlot(
     var url: String = "",
     var position: String = "top_left",
-    var scaleMode: String = "fit"
+    var scaleMode: String = "fit",
+    var orientation: String = "landscape",
+    var mirror: Boolean = false
 )
 
 data class DeviceItem(
@@ -529,11 +531,15 @@ class MainActivity : AppCompatActivity() {
         val slotUrls = MutableList(4) { "" }
         val slotPositions = MutableList(4) { idx -> defaultPositions[idx] }
         val slotScaleModes = MutableList(4) { "fit" }
+        val slotOrientations = MutableList(4) { "landscape" }
+        val slotMirrors = MutableList(4) { false }
         existingItem?.rtspCameras?.forEachIndexed { idx, slot ->
             if (idx < 4) {
                 slotUrls[idx] = slot.url
                 if (slot.position.isNotBlank() && slot.position != "full") slotPositions[idx] = slot.position
                 if (slot.scaleMode in setOf("fit", "crop", "stretch")) slotScaleModes[idx] = slot.scaleMode
+                if (slot.orientation in setOf("landscape", "portrait")) slotOrientations[idx] = slot.orientation
+                slotMirrors[idx] = slot.mirror
             }
         }
         var selectedColorHex = existingItem?.rtspDividerColor ?: "#FFFFFF"
@@ -589,6 +595,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val scaleOptions = listOf("Sığdır" to "fit", "Doldur" to "crop", "Yay" to "stretch")
+            val oriOptions = listOf("↔️ Yatay" to "landscape", "↕️ Dikey" to "portrait")
 
             for (i in 0 until selectedCount) {
                 val card = LinearLayout(this).apply {
@@ -732,6 +739,47 @@ class MainActivity : AppCompatActivity() {
                 }
                 card.addView(scaleRow)
 
+                // Kamera Yönü (Yatay / Dikey)
+                card.addView(TextView(this).apply {
+                    text = "Kamera Yönü:"
+                    textSize = 11.5f; setTextColor(Color.parseColor("#475569"))
+                    setPadding(0, (6 * d).toInt(), 0, (4 * d).toInt())
+                })
+                val oriRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                oriOptions.forEachIndexed { oIdx, (label, value) ->
+                    val isSel = slotOrientations[i] == value
+                    oriRow.addView(Button(this).apply {
+                        text = label
+                        textSize = 11f
+                        isAllCaps = false
+                        typeface = Typeface.DEFAULT_BOLD
+                        setPadding(4, 0, 4, 0)
+                        background = roundedBg(if (isSel) Color.parseColor("#7C3AED") else Color.parseColor("#E2E8F0"), 8f)
+                        setTextColor(if (isSel) Color.WHITE else Color.parseColor("#334155"))
+                        layoutParams = LinearLayout.LayoutParams(0, (32 * d).toInt(), 1f).apply {
+                            if (oIdx < oriOptions.lastIndex) marginEnd = (6 * d).toInt()
+                        }
+                        setOnClickListener {
+                            syncUrlsFromEdits()
+                            slotOrientations[i] = value
+                            renderCameraInputs()
+                        }
+                    })
+                }
+                card.addView(oriRow)
+
+                // Görüntü Aynalama
+                card.addView(CheckBox(this).apply {
+                    text = "🪞 Görüntüyü Aynala"
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#0F172A"))
+                    isChecked = slotMirrors[i]
+                    setPadding(0, (4 * d).toInt(), 0, 0)
+                    setOnCheckedChangeListener { _, checked ->
+                        slotMirrors[i] = checked
+                    }
+                })
+
                 camerasBox.addView(card)
             }
         }
@@ -856,7 +904,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val normalizedUrl = if (u.contains("://")) u else "rtsp://$u"
                     val pos = if (selectedCount == 1) "full" else slotPositions[i]
-                    cameras.add(RtspCameraSlot(normalizedUrl, pos, slotScaleModes[i]))
+                    cameras.add(RtspCameraSlot(normalizedUrl, pos, slotScaleModes[i], slotOrientations[i], slotMirrors[i]))
                 }
 
                 val title = edtTitle.text.toString().trim().ifEmpty {
@@ -901,6 +949,7 @@ class MainActivity : AppCompatActivity() {
         }
         dlg.show()
     }
+
     private fun roundedBg(colorInt: Int, radiusDp: Float = 12f): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -1219,7 +1268,7 @@ class MainActivity : AppCompatActivity() {
                 httpClient.newCall(
                     Request.Builder()
                         .url("http://${sourceDevice.host}/api/share")
-                        .post(gson.toJson(payload).toRequestBody("application/json".toMediaTypeOrNull()))
+                        .post(gson.toJson(payload).toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
                         .build()
                 ).enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
@@ -1461,7 +1510,7 @@ class MainActivity : AppCompatActivity() {
                     if (cookies.contains("sessionid=")) {
                         synced = true
                         val payload = JSONObject().apply { put("cookie", cookies); put("userAgent", settings.userAgentString ?: "") }.toString()
-                        httpClient.newCall(Request.Builder().url("http://$host/api/instagram/cookie").post(payload.toRequestBody("application/json".toMediaTypeOrNull())).build()).enqueue(object : Callback {
+                        httpClient.newCall(Request.Builder().url("http://$host/api/instagram/cookie").post(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())).build()).enqueue(object : Callback {
                             override fun onFailure(call: Call, e: IOException) { runOnUiThread { Toast.makeText(this@MainActivity, "Oturum Menuboard'a aktarılamadı!", Toast.LENGTH_LONG).show(); onResult(false) } }
                             override fun onResponse(call: Call, response: Response) {
                                 val ok = response.isSuccessful; response.close()
@@ -2076,7 +2125,7 @@ class MainActivity : AppCompatActivity() {
     private fun pushSefimBackupToMenuboard() {
         val host = activeDevice?.host ?: return
         val json = getSharedPreferences("sefim_v118_prefs", Context.MODE_PRIVATE).getString("sefim_v118_json", null) ?: return
-        httpClient.newCall(Request.Builder().url("http://$host/api/sefim/backup").post(json.toRequestBody("application/json".toMediaTypeOrNull())).build()).enqueue(object : Callback { override fun onFailure(call: Call, e: IOException) {}; override fun onResponse(call: Call, response: Response) { response.close() } })
+        httpClient.newCall(Request.Builder().url("http://$host/api/sefim/backup").post(json.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())).build()).enqueue(object : Callback { override fun onFailure(call: Call, e: IOException) {}; override fun onResponse(call: Call, response: Response) { response.close() } })
     }
 
     private fun syncSefimBackupWithMenuboard() {
@@ -2493,7 +2542,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncPlaylistToMenuboard() {
         val host = activeDevice?.host ?: return
-        httpClient.newCall(Request.Builder().url("http://$host/api/playlist").post(gson.toJson(playlist).toRequestBody("application/json".toMediaTypeOrNull())).build()).enqueue(object : Callback {
+        httpClient.newCall(Request.Builder().url("http://$host/api/playlist").post(gson.toJson(playlist).toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())).build()).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) { runOnUiThread { Toast.makeText(this@MainActivity, "Senkronizasyon Başarısız!", Toast.LENGTH_SHORT).show() } }
             override fun onResponse(call: Call, response: Response) { response.close(); runOnUiThread { Toast.makeText(this@MainActivity, "Menuboard Güncellendi!", Toast.LENGTH_SHORT).show(); fetchPlaylist() } }
         })

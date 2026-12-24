@@ -114,6 +114,9 @@ input[type=range]{width:100%;accent-color:#0284c7}
 .rtsp-scale-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px}
 .rtsp-scale-btn{border:none;border-radius:8px;padding:7px 4px;font-size:11px;font-weight:700;cursor:pointer;background:#e2e8f0;color:#334155}
 .rtsp-scale-btn.active{background:#0d9488;color:#ffffff}
+.rtsp-ori-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+.rtsp-ori-btn{border:none;border-radius:8px;padding:7px 4px;font-size:11px;font-weight:700;cursor:pointer;background:#e2e8f0;color:#334155}
+.rtsp-ori-btn.active{background:#7c3aed;color:#ffffff}
 .swatch-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
 .swatch{width:30px;height:30px;border-radius:50%;cursor:pointer;border:2px solid #94a3b8}
 .swatch.active{border:3px solid #0284c7;transform:scale(1.1)}
@@ -125,10 +128,11 @@ body.dark .brand-title,body.dark .media-name,body.dark .modal-head h3,body.dark 
 body.dark .brand-sub,body.dark .media-meta,body.dark .login-card p{color:#94a3b8}
 body.dark .card-title{color:#38bdf8}
 body.dark .input,body.dark select,body.dark .peer-item,body.dark .thumb,body.dark .rtsp-cam-card{background:#0f172a;border-color:#475569;color:#f8fafc}
-body.dark .icon-btn,body.dark .mini-btn,body.dark .rtsp-cnt-btn,body.dark .rtsp-pos-btn,body.dark .rtsp-scale-btn{background:#334155;border-color:#475569;color:#f8fafc}
+body.dark .icon-btn,body.dark .mini-btn,body.dark .rtsp-cnt-btn,body.dark .rtsp-pos-btn,body.dark .rtsp-scale-btn,body.dark .rtsp-ori-btn{background:#334155;border-color:#475569;color:#f8fafc}
 body.dark .rtsp-cnt-btn.active{background:#ea580c;color:#ffffff}
 body.dark .rtsp-pos-btn.active{background:#0284c7;color:#ffffff}
 body.dark .rtsp-scale-btn.active{background:#0d9488;color:#ffffff}
+body.dark .rtsp-ori-btn.active{background:#7c3aed;color:#ffffff}
 body.dark .icon-btn.warn{background:#f59e0b;border-color:#f59e0b;color:#ffffff}
 body.dark .icon-btn.danger{background:#dc2626;border-color:#dc2626;color:#ffffff}
 body.dark .mini-btn.del{background:#7f1d1d;border-color:#991b1b;color:#fecaca}
@@ -270,6 +274,8 @@ var rtspForm = {
   urls: ['','','',''],
   positions: ['top_left','top_right','bottom_left','bottom_right'],
   scaleModes: ['fit','fit','fit','fit'],
+  orientations: ['landscape','landscape','landscape','landscape'],
+  mirrors: [false,false,false,false],
   color: '#FFFFFF'
 };
 var ANIM_OPTS = [
@@ -446,7 +452,7 @@ function loadPlaylist() {
 function syncPlaylist(msg) {
   fetch('/api/playlist', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
     body: JSON.stringify(state.playlist)
   }).then(function(r){
     if (r.ok) { toast(msg || 'Menuboard güncellendi!'); loadPlaylist(); }
@@ -522,6 +528,8 @@ function openRtspModal(idx) {
     urls: ['','','',''],
     positions: ['top_left','top_right','bottom_left','bottom_right'],
     scaleModes: ['fit','fit','fit','fit'],
+    orientations: ['landscape','landscape','landscape','landscape'],
+    mirrors: [false,false,false,false],
     color: it.rtspDividerColor || '#FFFFFF'
   };
   if (Array.isArray(it.rtspCameras)) {
@@ -533,6 +541,10 @@ function openRtspModal(idx) {
       if (it.rtspCameras[i].scaleMode) {
         rtspForm.scaleModes[i] = it.rtspCameras[i].scaleMode;
       }
+      if (it.rtspCameras[i].orientation) {
+        rtspForm.orientations[i] = it.rtspCameras[i].orientation;
+      }
+      rtspForm.mirrors[i] = !!it.rtspCameras[i].mirror;
     }
   }
   openModal(
@@ -593,6 +605,16 @@ function setRtspScale(camIdx, mode) {
   syncRtspUrlInputs();
   rtspForm.scaleModes[camIdx] = mode;
   renderRtspCameras();
+}
+
+function setRtspOri(camIdx, ori) {
+  syncRtspUrlInputs();
+  rtspForm.orientations[camIdx] = ori;
+  renderRtspCameras();
+}
+
+function setRtspMirror(camIdx, checked) {
+  rtspForm.mirrors[camIdx] = !!checked;
 }
 
 function setRtspColor(hex) {
@@ -669,7 +691,11 @@ function renderRtspCameras() {
       var sSel = (rtspForm.scaleModes[i] || 'fit') === scaleOpts[s][1];
       h += '<button type="button" class="rtsp-scale-btn' + (sSel ? ' active' : '') + '" onclick="setRtspScale(' + i + ',\'' + scaleOpts[s][1] + '\')">' + scaleOpts[s][0] + '</button>';
     }
-    h += '</div></div>';
+    h += '</div><div style="font-size:11px;color:#64748b;margin-top:6px">Kamera Yönü:</div><div class="rtsp-ori-grid">' +
+      '<button type="button" class="rtsp-ori-btn' + ((rtspForm.orientations[i] || 'landscape') === 'landscape' ? ' active' : '') + '" onclick="setRtspOri(' + i + ',\'landscape\')">↔️ Yatay</button>' +
+      '<button type="button" class="rtsp-ori-btn' + (rtspForm.orientations[i] === 'portrait' ? ' active' : '') + '" onclick="setRtspOri(' + i + ',\'portrait\')">↕️ Dikey</button>' +
+      '</div>' +
+      '<label class="check-row" style="margin-top:6px;margin-bottom:0"><input type="checkbox"' + (rtspForm.mirrors[i] ? ' checked' : '') + ' onchange="setRtspMirror(' + i + ',this.checked)"> 🪞 Görüntüyü Aynala</label></div>';
   }
   var box = document.getElementById('rtspCamsBox');
   if (box) box.innerHTML = h;
@@ -706,7 +732,9 @@ function saveRtsp() {
     cams.push({
       url: u,
       position: rtspForm.count === 1 ? 'full' : rtspForm.positions[i],
-      scaleMode: rtspForm.scaleModes[i] || 'fit'
+      scaleMode: rtspForm.scaleModes[i] || 'fit',
+      orientation: rtspForm.orientations[i] || 'landscape',
+      mirror: !!rtspForm.mirrors[i]
     });
   }
   var title = document.getElementById('rTitle').value.trim();
@@ -761,7 +789,7 @@ function doShareItem(idx) {
   btn.disabled = true; btn.textContent = 'Gönderiliyor...';
   fetch('/api/share', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
     body: JSON.stringify({ item: state.playlist[idx], targets: targets })
   }).then(function(r){ return r.json(); }).then(function(res){
     closeModal();

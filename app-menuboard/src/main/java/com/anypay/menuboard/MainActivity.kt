@@ -101,7 +101,9 @@ import kotlin.random.Random
 data class RtspCameraSlot(
     var url: String = "",
     var position: String = "top_left",
-    var scaleMode: String = "fit" // "fit" (Sığdır), "crop" (Doldur), "stretch" (Yay)
+    var scaleMode: String = "fit",         // "fit" (Sığdır), "crop" (Doldur), "stretch" (Yay)
+    var orientation: String = "landscape", // "landscape" (Yatay 0°), "portrait" (Dikey 90°)
+    var mirror: Boolean = false            // true = Yatay eksende aynala
 )
 
 data class MediaItemModel(
@@ -808,7 +810,7 @@ class MainActivity : AppCompatActivity() {
 
         val rawCams = item.rtspCameras.orEmpty().filter { it.url.isNotBlank() }
         val cameras = if (rawCams.isNotEmpty()) rawCams
-        else if (item.fileName.startsWith("rtsp://", ignoreCase = true)) listOf(RtspCameraSlot(item.fileName, "full", "fit"))
+        else if (item.fileName.startsWith("rtsp://", ignoreCase = true)) listOf(RtspCameraSlot(item.fileName, "full", "fit", "landscape", false))
         else emptyList()
 
         if (cameras.isEmpty()) {
@@ -956,31 +958,46 @@ class MainActivity : AppCompatActivity() {
         cell.addView(statusTxt, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
         val scaleMode = (camera?.scaleMode ?: "fit").lowercase()
+        val isPortraitCam = (camera?.orientation ?: "landscape").equals("portrait", ignoreCase = true)
+        val isMirror = camera?.mirror == true
         var vidW = 0
         var vidH = 0
         fun fitTexture() {
-            val cw = cell.width
-            val ch = cell.height
-            if (cw <= 0 || ch <= 0 || vidW <= 0 || vidH <= 0) return
-            val vRatio = vidW.toFloat() / vidH.toFloat()
-            val cRatio = cw.toFloat() / ch.toFloat()
-            val sx: Float
-            val sy: Float
+            val cw = cell.width.toFloat()
+            val ch = cell.height.toFloat()
+            if (cw <= 0f || ch <= 0f || vidW <= 0 || vidH <= 0) return
+
+            val cx = cw / 2f
+            val cy = ch / 2f
+            val effW = if (isPortraitCam) vidH.toFloat() else vidW.toFloat()
+            val effH = if (isPortraitCam) vidW.toFloat() else vidH.toFloat()
+
+            var finalSx: Float
+            var finalSy: Float
             when (scaleMode) {
                 "stretch" -> {
-                    sx = 1f; sy = 1f
+                    finalSx = cw / effW
+                    finalSy = ch / effH
                 }
                 "crop" -> {
-                    if (vRatio > cRatio) { sx = vRatio / cRatio; sy = 1f }
-                    else { sx = 1f; sy = cRatio / vRatio }
+                    val s = maxOf(cw / effW, ch / effH)
+                    finalSx = s
+                    finalSy = s
                 }
                 else -> { // "fit" (Sığdır)
-                    if (vRatio > cRatio) { sx = 1f; sy = cRatio / vRatio }
-                    else { sx = vRatio / cRatio; sy = 1f }
+                    val s = minOf(cw / effW, ch / effH)
+                    finalSx = s
+                    finalSy = s
                 }
             }
+            if (isMirror) finalSx = -finalSx
+
             val matrix = Matrix()
-            matrix.setScale(sx, sy, cw / 2f, ch / 2f)
+            matrix.setScale(vidW.toFloat() / cw, vidH.toFloat() / ch, cx, cy)
+            if (isPortraitCam) {
+                matrix.postRotate(90f, cx, cy)
+            }
+            matrix.postScale(finalSx, finalSy, cx, cy)
             textureView.setTransform(matrix)
         }
         cell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitTexture() }
@@ -1218,7 +1235,7 @@ class MainActivity : AppCompatActivity() {
 
                 val postPlReq = Request.Builder()
                     .url("http://$host/api/playlist")
-                    .post(gson.toJson(targetPlaylist).toRequestBody("application/json".toMediaTypeOrNull()))
+                    .post(gson.toJson(targetPlaylist).toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
                     .build()
                 val plOk = shareHttpClient.newCall(postPlReq).execute().use { it.isSuccessful }
                 if (plOk) successCount++
@@ -2235,6 +2252,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class SignageServer(port: Int) : NanoHTTPD(port) {
+
+        private fun readUtf8Body(session: IHTTPSession): String {
+            val contentLength = session.headers["content-length"]?.toIntOrNull() ?: 0
+            if (contentLength <= 0) return ""
+            val buffer = ByteArray(contentLength)
+            var totalRead = 0
+            val input = session.inputStream
+            while (totalRead < contentLength) {
+                val r = input.read(buffer, totalRead, contentLength - totalRead)
+                if (r <= 0) break
+                totalRead += r
+            }
+            return String(buffer, 0, totalRead, Charsets.UTF_8)
+        }
+
         override fun serve(session: IHTTPSession): Response {
             val uri = session.uri; val method = session.method
 
@@ -2257,13 +2289,13 @@ class MainActivity : AppCompatActivity() {
             if (uri == "/api/web/login" && method == Method.POST) {
                 val pass = session.parameters["pass"]?.firstOrNull() ?: ""
                 val ok = pass == WEB_PANEL_PASS
-                return newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(mapOf("ok" to ok)))
+                return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(mapOf("ok" to ok)))
             }
 
             if (uri == "/api/decode_qr" && method == Method.POST) {
                 val contentLength = session.headers["content-length"]?.toIntOrNull() ?: 0
                 if (contentLength <= 0 || contentLength > 15 * 1024 * 1024) {
-                    return newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", gson.toJson(mapOf("ok" to false)))
+                    return newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json; charset=utf-8", gson.toJson(mapOf("ok" to false)))
                 }
                 return try {
                     val buffer = ByteArray(contentLength)
@@ -2279,7 +2311,7 @@ class MainActivity : AppCompatActivity() {
                     var sample = 1
                     while ((bounds.outWidth / sample) > 1200 || (bounds.outHeight / sample) > 1200) sample *= 2
                     val bmp = BitmapFactory.decodeByteArray(buffer, 0, totalRead, BitmapFactory.Options().apply { inSampleSize = sample })
-                        ?: return newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(mapOf("ok" to false)))
+                        ?: return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(mapOf("ok" to false)))
 
                     val w = bmp.width; val h = bmp.height
                     val pixels = IntArray(w * h)
@@ -2288,9 +2320,9 @@ class MainActivity : AppCompatActivity() {
 
                     val source = RGBLuminanceSource(w, h, pixels)
                     val result = MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source)))
-                    newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(mapOf("ok" to true, "text" to (result.text ?: ""))))
+                    newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(mapOf("ok" to true, "text" to (result.text ?: ""))))
                 } catch (_: Exception) {
-                    newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(mapOf("ok" to false)))
+                    newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(mapOf("ok" to false)))
                 }
             }
 
@@ -2302,25 +2334,23 @@ class MainActivity : AppCompatActivity() {
                 discoveredPeers.values.filter { now - it.lastSeenMs < 15000L }.sortedBy { it.tag.lowercase() }.forEach {
                     result.add(it)
                 }
-                return newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(result))
+                return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(result))
             }
 
             if (uri == "/api/share" && method == Method.POST) {
-                val files = HashMap<String, String>()
-                session.parseBody(files)
-                val postData = files["postData"] ?: "{}"
+                val postData = readUtf8Body(session).ifBlank { "{}" }
                 return try {
                     val req = gson.fromJson(postData, ShareRequestPayload::class.java)
                     val item = req?.item
                     val targets = req?.targets ?: emptyList()
                     if (item == null || targets.isEmpty()) {
-                        newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json", gson.toJson(mapOf("sent" to 0)))
+                        newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json; charset=utf-8", gson.toJson(mapOf("sent" to 0)))
                     } else {
                         val sent = shareMediaItemToTargets(item, targets)
-                        newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(mapOf("sent" to sent)))
+                        newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(mapOf("sent" to sent)))
                     }
                 } catch (_: Exception) {
-                    newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "application/json", gson.toJson(mapOf("sent" to 0)))
+                    newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "application/json; charset=utf-8", gson.toJson(mapOf("sent" to 0)))
                 }
             }
 
@@ -2329,11 +2359,11 @@ class MainActivity : AppCompatActivity() {
                 autoStartOnBoot = enabled
                 getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE).edit().putBoolean("auto_start_on_boot", enabled).apply()
                 runOnUiThread { Toast.makeText(this@MainActivity, if (enabled) "🚀 Açılışta Otomatik Başlatma: AÇIK" else "⏹️ Açılışta Otomatik Başlatma: KAPALI", Toast.LENGTH_SHORT).show() }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", enabled.toString())
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", enabled.toString())
             }
 
             if (uri == "/api/restart" && method == Method.POST) {
-                restartMenuboardApp(); return newFixedLengthResponse(Response.Status.OK, "text/plain", "RESTARTING")
+                restartMenuboardApp(); return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "RESTARTING")
             }
 
             if (uri == "/api/immersive" && method == Method.POST) {
@@ -2341,7 +2371,7 @@ class MainActivity : AppCompatActivity() {
                 immersiveModeEnabled = enabled
                 getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE).edit().putBoolean("immersive_mode", enabled).apply()
                 runOnUiThread { applyImmersiveMode(enabled); Toast.makeText(this@MainActivity, if (enabled) "🖥️ Tam Ekran Modu (Çubuklar Gizli)" else "📱 Sistem Çubukları Gösteriliyor", Toast.LENGTH_SHORT).show() }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", enabled.toString())
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", enabled.toString())
             }
 
             if (uri == "/api/blur_bg" && method == Method.POST) {
@@ -2359,29 +2389,29 @@ class MainActivity : AppCompatActivity() {
                     if (!isScreenSharing && qrOverlay.visibility != View.VISIBLE && activeList.isNotEmpty()) playItem(currentIndex % activeList.size)
                     else if (!enabled) { handler.removeCallbacks(videoBlurRunnable); bgBlurImageView.visibility = View.GONE; bgBlurImageView.setImageDrawable(null) }
                 }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", enabled.toString())
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", enabled.toString())
             }
 
             if (uri == "/api/orientation" && method == Method.POST) {
                 val mode = if (session.parameters["mode"]?.firstOrNull() == "landscape") "landscape" else "portrait"
                 getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE).edit().putString("screen_orientation", mode).apply()
                 runOnUiThread { applyScreenOrientation(mode); Toast.makeText(this@MainActivity, if (mode == "landscape") "📺 TV Modu (16:9 Yatay) Aktif" else "📱 Dikey Mod (9:16) Aktif", Toast.LENGTH_SHORT).show() }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", mode)
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", mode)
             }
 
             if (uri == "/api/update/check" && method == Method.POST) {
-                checkForUpdate(manualTrigger = true); return newFixedLengthResponse(Response.Status.OK, "text/plain", "CHECKING")
+                checkForUpdate(manualTrigger = true); return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "CHECKING")
             }
 
             if (uri == "/api/instagram/status" && method == Method.GET) {
                 val cookie = getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE).getString("ig_cookie", "") ?: ""
-                return newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(mapOf("active" to cookie.contains("sessionid="))))
+                return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(mapOf("active" to cookie.contains("sessionid="))))
             }
 
             if (uri == "/api/instagram/cookie" && method == Method.POST) {
-                val files = HashMap<String, String>(); session.parseBody(files)
+                val postData = readUtf8Body(session).ifBlank { "{}" }
                 return try {
-                    val json = JSONObject(files["postData"] ?: "{}")
+                    val json = JSONObject(postData)
                     val cookie = json.optString("cookie", ""); val ua = json.optString("userAgent", "")
                     getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE).edit().putString("ig_cookie", cookie).putString("ig_ua", ua).apply()
                     runOnUiThread {
@@ -2389,8 +2419,8 @@ class MainActivity : AppCompatActivity() {
                         cookie.split(";").forEach { part -> val t = part.trim(); if (t.isNotEmpty()) cm.setCookie("https://www.instagram.com", t) }
                         cm.flush()
                     }
-                    newFixedLengthResponse(Response.Status.OK, "text/plain", "OK")
-                } catch (_: Exception) { newFixedLengthResponse(Response.Status.BAD_REQUEST, "text/plain", "ERR") }
+                    newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "OK")
+                } catch (_: Exception) { newFixedLengthResponse(Response.Status.BAD_REQUEST, "text/plain; charset=utf-8", "ERR") }
             }
 
             if (uri == "/api/permissions/check" && method == Method.POST) {
@@ -2398,7 +2428,7 @@ class MainActivity : AppCompatActivity() {
                 val hasAcc = isAccessibilityServiceEnabled()
                 val allReady = hasOverlay && hasAcc
                 if (!allReady) promptMissingPermissionsSequentially()
-                return newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(mapOf("allGranted" to allReady, "overlayGranted" to hasOverlay, "accessibilityGranted" to hasAcc)))
+                return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(mapOf("allGranted" to allReady, "overlayGranted" to hasOverlay, "accessibilityGranted" to hasAcc)))
             }
 
             if (uri == "/api/input" && method == Method.POST) {
@@ -2455,7 +2485,7 @@ class MainActivity : AppCompatActivity() {
                         else Thread { try { if (code == "BACKSPACE") Instrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DEL) else if (code == "ENTER") Instrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER) } catch (_: Exception) {} }.start()
                     }
                 }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", if (svc != null) "OK_GLOBAL" else "NEED_SERVICE")
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", if (svc != null) "OK_GLOBAL" else "NEED_SERVICE")
             }
 
             if (uri == "/api/sefim/bgobject" && method == Method.POST) {
@@ -2463,19 +2493,18 @@ class MainActivity : AppCompatActivity() {
                 activeBgObject = mode
                 getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE).edit().putString("bg_object", mode).apply()
                 runOnUiThread { animatedOverlayView.setAnimationMode(mode); bringOverlaysToFront() }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", "OK")
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "OK")
             }
 
             if (uri == "/api/sefim/backup" && method == Method.GET) {
                 val backupFile = File(filesDir, "sefim_backup_v118.json")
-                return newFixedLengthResponse(Response.Status.OK, "application/json", if (backupFile.exists()) backupFile.readText() else "")
+                return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", if (backupFile.exists()) backupFile.readText(Charsets.UTF_8) else "")
             }
 
             if (uri == "/api/sefim/backup" && method == Method.POST) {
-                val files = HashMap<String, String>(); session.parseBody(files)
-                val postData = files["postData"] ?: ""
-                if (postData.isNotEmpty()) File(filesDir, "sefim_backup_v118.json").writeText(postData)
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", "SAVED")
+                val postData = readUtf8Body(session)
+                if (postData.isNotEmpty()) File(filesDir, "sefim_backup_v118.json").writeText(postData, Charsets.UTF_8)
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "SAVED")
             }
 
             if (uri == "/api/upload_raw" && method == Method.POST) {
@@ -2494,8 +2523,8 @@ class MainActivity : AppCompatActivity() {
                         output.flush()
                     }
                     if (isApk) runOnUiThread { Toast.makeText(this@MainActivity, "APK alındı, kurulum başlatılıyor...", Toast.LENGTH_LONG).show(); installLocalApkFile(targetFile) }
-                    newFixedLengthResponse(Response.Status.OK, "text/plain", filename)
-                } catch (e: Exception) { newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain", e.localizedMessage ?: "ERR") }
+                    newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", filename)
+                } catch (e: Exception) { newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain; charset=utf-8", e.localizedMessage ?: "ERR") }
             }
 
             if (uri == "/api/apps" && method == Method.GET) {
@@ -2507,19 +2536,19 @@ class MainActivity : AppCompatActivity() {
                     if (appList.none { it.packageName == pkg }) appList.add(InstalledAppInfo(ri.loadLabel(pm).toString(), pkg))
                 }
                 appList.sortBy { it.appName.lowercase() }
-                return newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(appList))
+                return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(appList))
             }
 
             if (uri == "/api/apps/launch" && method == Method.POST) {
                 val pkg = session.parameters["pkg"]?.firstOrNull() ?: ""
                 if (pkg.isNotEmpty()) {
-                    if (pkg == packageName) { bringMenuboardToFront(); return newFixedLengthResponse(Response.Status.OK, "text/plain", "LAUNCHED") }
+                    if (pkg == packageName) { bringMenuboardToFront(); return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "LAUNCHED") }
                     val svc = MenuboardControlService.instance
                     if (svc != null) svc.bringPackageToFront(pkg)
                     else packageManager.getLaunchIntentForPackage(pkg)?.let { li -> li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP); runOnUiThread { try { startActivity(li) } catch (_: Exception) {} } }
-                    return newFixedLengthResponse(Response.Status.OK, "text/plain", "LAUNCHED")
+                    return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "LAUNCHED")
                 }
-                return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "NOT_FOUND")
+                return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain; charset=utf-8", "NOT_FOUND")
             }
 
             if (uri == "/api/screen/start" && method == Method.POST) {
@@ -2531,7 +2560,7 @@ class MainActivity : AppCompatActivity() {
                     imgLiveStream.layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                     imgLiveStream.visibility = View.VISIBLE; imgLiveStream.bringToFront()
                 }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", "SCREEN_STARTED")
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "SCREEN_STARTED")
             }
 
             if (uri == "/api/screen/stop" && method == Method.POST) {
@@ -2540,7 +2569,7 @@ class MainActivity : AppCompatActivity() {
                     imgLiveStream.visibility = View.GONE; btnSettings.visibility = View.VISIBLE; applyImmersiveMode(immersiveModeEnabled)
                     if (getActivePlaylist().isNotEmpty()) { hideQrOverlay(); startPlayback() } else showQrOverlay()
                 }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", "SCREEN_STOPPED")
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "SCREEN_STOPPED")
             }
 
             if (uri == "/api/screen/frame" && method == Method.POST) {
@@ -2552,25 +2581,25 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread { if (isScreenSharing) { if (qrOverlay.visibility == View.VISIBLE) qrOverlay.visibility = View.GONE; imgLiveStream.visibility = View.VISIBLE; imgLiveStream.setImageBitmap(bmp) } }
                     }
                 }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", "OK")
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "OK")
             }
 
             if (uri == "/api/tag" && method == Method.POST) {
                 val newTag = session.parameters["tag"]?.firstOrNull() ?: ""
                 if (newTag.isNotEmpty()) { deviceTag = newTag; getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE).edit().putString("device_tag", newTag).apply() }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", "OK")
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "OK")
             }
 
             if (uri == "/api/identify" && method == Method.POST) {
                 val show = session.parameters["show"]?.firstOrNull() == "true"
                 val tag = session.parameters["tag"]?.firstOrNull() ?: deviceTag
                 runOnUiThread { if (show) { txtFindMeTag.text = tag; findMeOverlay.visibility = View.VISIBLE; findMeOverlay.bringToFront() } else findMeOverlay.visibility = View.GONE }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", "OK")
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "OK")
             }
 
             if (uri == "/api/ping" && method == Method.GET) {
                 val curVer = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Exception) { "" }
-                return newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(mapOf(
+                return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(mapOf(
                     "id" to deviceId, "tag" to deviceTag, "bgObject" to activeBgObject,
                     "serviceActive" to (MenuboardControlService.instance != null).toString(), "version" to curVer,
                     "orientation" to screenOrientationMode, "blurBg" to blurBackgroundEnabled.toString(),
@@ -2590,16 +2619,17 @@ class MainActivity : AppCompatActivity() {
                         item.copy(fileSizeBytes = 0L, fileDurationSec = 0)
                     }
                 }
-                return newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(enriched))
+                return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(enriched))
             }
 
             if (uri == "/api/playlist" && method == Method.POST) {
-                val files = HashMap<String, String>(); session.parseBody(files)
-                val postData = files["postData"] ?: ""
-                playlist = gson.fromJson(postData, object : TypeToken<MutableList<MediaItemModel>>() {}.type)
-                getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE).edit().putString("playlist_json", postData).apply()
-                runOnUiThread { if (getActivePlaylist().isNotEmpty()) { hideQrOverlay(); currentIndex = 0; startPlayback() } else showQrOverlay() }
-                return newFixedLengthResponse(Response.Status.OK, "text/plain", "OK")
+                val postData = readUtf8Body(session)
+                if (postData.isNotBlank()) {
+                    playlist = gson.fromJson(postData, object : TypeToken<MutableList<MediaItemModel>>() {}.type)
+                    getSharedPreferences("menuboard_prefs", Context.MODE_PRIVATE).edit().putString("playlist_json", postData).apply()
+                    runOnUiThread { if (getActivePlaylist().isNotEmpty()) { hideQrOverlay(); currentIndex = 0; startPlayback() } else showQrOverlay() }
+                }
+                return newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "OK")
             }
 
             if (uri == "/api/thumbnail" && method == Method.GET) {
