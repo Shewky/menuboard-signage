@@ -11,8 +11,8 @@ android {
         applicationId = "com.anypay.menuboard"
         minSdk = 24
         targetSdk = 34
-        versionCode = 203
-        versionName = "2.0.3"
+        versionCode = 210
+        versionName = "2.1.0"
     }
 
     signingConfigs {
