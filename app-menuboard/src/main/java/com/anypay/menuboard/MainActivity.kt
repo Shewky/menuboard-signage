@@ -100,7 +100,8 @@ import kotlin.random.Random
 
 data class RtspCameraSlot(
     var url: String = "",
-    var position: String = "top_left"
+    var position: String = "top_left",
+    var scaleMode: String = "fit" // "fit" (Sığdır), "crop" (Doldur), "stretch" (Yay)
 )
 
 data class MediaItemModel(
@@ -807,7 +808,7 @@ class MainActivity : AppCompatActivity() {
 
         val rawCams = item.rtspCameras.orEmpty().filter { it.url.isNotBlank() }
         val cameras = if (rawCams.isNotEmpty()) rawCams
-        else if (item.fileName.startsWith("rtsp://", ignoreCase = true)) listOf(RtspCameraSlot(item.fileName, "full"))
+        else if (item.fileName.startsWith("rtsp://", ignoreCase = true)) listOf(RtspCameraSlot(item.fileName, "full", "fit"))
         else emptyList()
 
         if (cameras.isEmpty()) {
@@ -954,6 +955,7 @@ class MainActivity : AppCompatActivity() {
         }
         cell.addView(statusTxt, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
+        val scaleMode = (camera?.scaleMode ?: "fit").lowercase()
         var vidW = 0
         var vidH = 0
         fun fitTexture() {
@@ -962,11 +964,24 @@ class MainActivity : AppCompatActivity() {
             if (cw <= 0 || ch <= 0 || vidW <= 0 || vidH <= 0) return
             val vRatio = vidW.toFloat() / vidH.toFloat()
             val cRatio = cw.toFloat() / ch.toFloat()
-            val tw: Int
-            val th: Int
-            if (vRatio > cRatio) { tw = cw; th = (cw / vRatio).toInt() }
-            else { th = ch; tw = (ch * vRatio).toInt() }
-            textureView.layoutParams = FrameLayout.LayoutParams(tw, th, Gravity.CENTER)
+            val sx: Float
+            val sy: Float
+            when (scaleMode) {
+                "stretch" -> {
+                    sx = 1f; sy = 1f
+                }
+                "crop" -> {
+                    if (vRatio > cRatio) { sx = vRatio / cRatio; sy = 1f }
+                    else { sx = 1f; sy = cRatio / vRatio }
+                }
+                else -> { // "fit" (Sığdır)
+                    if (vRatio > cRatio) { sx = 1f; sy = cRatio / vRatio }
+                    else { sx = vRatio / cRatio; sy = 1f }
+                }
+            }
+            val matrix = Matrix()
+            matrix.setScale(sx, sy, cw / 2f, ch / 2f)
+            textureView.setTransform(matrix)
         }
         cell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitTexture() }
 
