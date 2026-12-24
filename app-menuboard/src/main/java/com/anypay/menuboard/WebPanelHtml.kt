@@ -75,7 +75,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;b
 .media-name{font-size:13px;font-weight:700;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .media-meta{font-size:11px;color:#64748b;margin-top:3px}
 .badge{display:inline-block;font-size:10px;font-weight:700;padding:2px 7px;border-radius:6px;margin-right:5px;color:#ffffff}
-.b-img{background:#16a34a}.b-vid{background:#2563eb}.b-web{background:#0d9488}.b-ig{background:#db2777}
+.b-img{background:#16a34a}.b-vid{background:#2563eb}.b-web{background:#0d9488}.b-ig{background:#db2777}.b-rtsp{background:#ea580c}
 .media-btns{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
 .mini-btn{background:#f1f5f9;color:#1e293b;border:1px solid #cbd5e1;border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer}
 .mini-btn.del{background:#fee2e2;color:#b91c1c;border-color:#fecaca}
@@ -104,6 +104,16 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;b
 .app-list{max-height:320px;overflow-y:auto}
 .app-row{display:flex;justify-content:space-between;align-items:center;padding:9px 6px;border-bottom:1px solid #f1f5f9;gap:8px}
 input[type=range]{width:100%;accent-color:#0284c7}
+.rtsp-cnt-row{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}
+.rtsp-cnt-btn{border:none;border-radius:10px;padding:9px 4px;font-size:12px;font-weight:700;cursor:pointer;background:#e2e8f0;color:#1e293b}
+.rtsp-cnt-btn.active{background:#ea580c;color:#ffffff}
+.rtsp-cam-card{background:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;padding:10px;margin-bottom:9px}
+.rtsp-pos-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+.rtsp-pos-btn{border:none;border-radius:8px;padding:7px 4px;font-size:11px;font-weight:700;cursor:pointer;background:#e2e8f0;color:#334155}
+.rtsp-pos-btn.active{background:#0284c7;color:#ffffff}
+.swatch-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.swatch{width:30px;height:30px;border-radius:50%;cursor:pointer;border:2px solid #94a3b8}
+.swatch.active{border:3px solid #0284c7;transform:scale(1.1)}
 
 /* KARANLIK MOD */
 body.dark,body.dark .login-wrap{background:#0f172a;color:#f1f5f9}
@@ -111,8 +121,10 @@ body.dark .topbar,body.dark .card,body.dark .media-item,body.dark .bottom-nav,bo
 body.dark .brand-title,body.dark .media-name,body.dark .modal-head h3,body.dark .login-card h1{color:#f8fafc}
 body.dark .brand-sub,body.dark .media-meta,body.dark .login-card p{color:#94a3b8}
 body.dark .card-title{color:#38bdf8}
-body.dark .input,body.dark select,body.dark .peer-item,body.dark .thumb{background:#0f172a;border-color:#475569;color:#f8fafc}
-body.dark .icon-btn,body.dark .mini-btn{background:#334155;border-color:#475569;color:#f8fafc}
+body.dark .input,body.dark select,body.dark .peer-item,body.dark .thumb,body.dark .rtsp-cam-card{background:#0f172a;border-color:#475569;color:#f8fafc}
+body.dark .icon-btn,body.dark .mini-btn,body.dark .rtsp-cnt-btn,body.dark .rtsp-pos-btn{background:#334155;border-color:#475569;color:#f8fafc}
+body.dark .rtsp-cnt-btn.active{background:#ea580c;color:#ffffff}
+body.dark .rtsp-pos-btn.active{background:#0284c7;color:#ffffff}
 body.dark .icon-btn.warn{background:#f59e0b;border-color:#f59e0b;color:#ffffff}
 body.dark .icon-btn.danger{background:#dc2626;border-color:#dc2626;color:#ffffff}
 body.dark .mini-btn.del{background:#7f1d1d;border-color:#991b1b;color:#fecaca}
@@ -162,7 +174,7 @@ body.dark .toast{background:#0284c7;color:#ffffff}
     <!-- TAB 1: MEDYA -->
     <div id="tabMedia">
       <div class="btn-row">
-        <button class="btn btn-blue" onclick="openUploadModal()">📁 Medya</button>
+        <button class="btn btn-blue" onclick="openMediaChoiceModal()">📁 Medya</button>
         <button class="btn btn-teal" onclick="openUrlModal(null)">🌐 URL</button>
         <button class="btn btn-pink" onclick="openIgModal(null)">📸 Instagram</button>
       </div>
@@ -248,6 +260,7 @@ body.dark .toast{background:#0284c7;color:#ffffff}
 <script>
 var state = { info: {}, playlist: [], peers: [], finding: false, online: true };
 var heartbeatTimer = null;
+var rtspForm = { idx: -1, count: 1, urls: ['','','',''], positions: ['top_left','top_right','bottom_left','bottom_right'], color: '#FFFFFF' };
 var ANIM_OPTS = [
   ['fade','Solma (Fade)'],['slide_left','Soldan Kay'],['slide_right','Sağdan Kay'],
   ['slide_up','Yukarıdan Kay'],['slide_down','Aşağıdan Kay'],['zoom_in','Yakınlaş'],
@@ -260,6 +273,8 @@ var FONT_OPTS = [
   ['Merriweather','Merriweather'],['sans-serif','Sistem Sans-Serif'],['serif','Sistem Serif'],
   ['monospace','Monospace'],['cursive','El Yazısı']
 ];
+var RTSP_THICK_OPTS = [[0,'Çizgisiz (0dp)'],[2,'İnce (2dp)'],[4,'Orta (4dp)'],[6,'Kalın (6dp)'],[10,'Çok Kalın (10dp)']];
+var RTSP_COLORS = [['Beyaz','#FFFFFF'],['Siyah','#000000'],['Gri','#64748B'],['Mavi','#0284C7'],['Kırmızı','#DC2626'],['Yeşil','#16A34A'],['Sarı','#FACC15']];
 
 function applyTheme(dark) {
   document.body.classList.toggle('dark', dark);
@@ -431,7 +446,7 @@ function syncPlaylist(msg) {
 function renderPlaylist() {
   var box = document.getElementById('playlistBox');
   if (!state.playlist.length) {
-    box.innerHTML = '<div class="card" style="text-align:center;color:#64748b;padding:30px">Henüz medya eklenmedi.<br>Yukarıdaki butonlardan Fotoğraf, Video, URL veya Instagram ekleyin.</div>';
+    box.innerHTML = '<div class="card" style="text-align:center;color:#64748b;padding:30px">Henüz medya eklenmedi.<br>Yukarıdaki butonlardan Fotoğraf, Video, Kamera (RTSP), URL veya Instagram ekleyin.</div>';
     return;
   }
   var html = '';
@@ -444,7 +459,13 @@ function renderPlaylist() {
     var badge = '<span class="badge b-img">RESİM</span>';
     var thumb = '<img class="thumb" src="/api/thumbnail?filename=' + encodeURIComponent(it.fileName) + '" onerror="this.style.display=\'none\'">';
     var meta = (it.durationSec > 0 ? it.durationSec : 10) + 'sn | +' + (it.waitAfterSec || 0) + 'sn ara' + szSuffix;
-    if (it.type === 'video') {
+    if (it.type === 'rtsp') {
+      var camCnt = Math.min(4, Math.max(1, parseInt(it.rtspCameraCount || 1, 10)));
+      var thick = it.rtspDividerThicknessDp != null ? it.rtspDividerThicknessDp : 2;
+      badge = '<span class="badge b-rtsp">RTSP</span>';
+      thumb = '<div class="thumb">📹</div>';
+      meta = camCnt + ' Kamera | ' + (it.durationSec > 0 ? (it.durationSec + 'sn') : 'Sürekli') + (camCnt > 1 ? (' | Çizgi:' + thick + 'dp') : '') + (it.rtspAudioEnabled ? ' | Sesli' : '');
+    } else if (it.type === 'video') {
       badge = '<span class="badge b-vid">VİDEO</span>';
       meta = (it.durationSec > 0 ? (it.durationSec + 'sn kesit') : 'Tamamı') + durSuffix + ' | +' + (it.waitAfterSec || 0) + 'sn ara' + szSuffix;
     } else if (it.type === 'web') {
@@ -469,6 +490,214 @@ function renderPlaylist() {
       '</div></div>';
   }
   box.innerHTML = html;
+}
+
+function openMediaChoiceModal() {
+  openModal(
+    '<div class="modal-head"><h3>📁 Medya Türü Seçin</h3><button class="mini-btn" onclick="closeModal()">✖</button></div>' +
+    '<div style="display:grid;gap:10px">' +
+      '<button class="btn btn-blue btn-full" style="padding:14px" onclick="openUploadModal()">📁 Fotoğraf / Video Yükle</button>' +
+      '<button class="btn btn-orange btn-full" style="padding:14px" onclick="openRtspModal(null)">📹 Kamera Yayını Ekle (RTSP)</button>' +
+    '</div>'
+  );
+}
+
+function openRtspModal(idx) {
+  var it = idx != null ? state.playlist[idx] : {};
+  var cnt = Math.min(4, Math.max(1, parseInt(it.rtspCameraCount || 1, 10)));
+  rtspForm = {
+    idx: idx != null ? idx : -1,
+    count: cnt,
+    urls: ['','','',''],
+    positions: ['top_left','top_right','bottom_left','bottom_right'],
+    color: it.rtspDividerColor || '#FFFFFF'
+  };
+  if (Array.isArray(it.rtspCameras)) {
+    for (var i = 0; i < Math.min(4, it.rtspCameras.length); i++) {
+      rtspForm.urls[i] = it.rtspCameras[i].url || '';
+      if (it.rtspCameras[i].position && it.rtspCameras[i].position !== 'full') {
+        rtspForm.positions[i] = it.rtspCameras[i].position;
+      }
+    }
+  }
+  openModal(
+    '<div class="modal-head"><h3>📹 ' + (idx != null ? 'Kamera Yayınını Düzenle (RTSP)' : 'Kamera Yayını Ekle (RTSP)') + '</h3><button class="mini-btn" onclick="closeModal()">✖</button></div>' +
+    '<div class="field"><label>Yayın Başlığı (İsteğe Bağlı)</label><input id="rTitle" class="input" placeholder="Örn: Bahçe & Kasa Kameraları" value="' + esc(it.fileName || '') + '"></div>' +
+    '<div class="field"><label>Kaç Kamera Yayınlanacak?</label>' +
+      '<div class="rtsp-cnt-row">' +
+        '<button type="button" id="rCnt1" class="rtsp-cnt-btn" onclick="setRtspCount(1)">1 Kamera</button>' +
+        '<button type="button" id="rCnt2" class="rtsp-cnt-btn" onclick="setRtspCount(2)">2 Kamera</button>' +
+        '<button type="button" id="rCnt3" class="rtsp-cnt-btn" onclick="setRtspCount(3)">3 Kamera</button>' +
+        '<button type="button" id="rCnt4" class="rtsp-cnt-btn" onclick="setRtspCount(4)">4 Kamera</button>' +
+      '</div>' +
+    '</div>' +
+    '<div id="rtspCamsBox"></div>' +
+    '<div id="rtspDivBox">' +
+      '<div class="field"><label>Bölme Çizgisi Kalınlığı</label><select id="rThick">' + optsHtml(RTSP_THICK_OPTS, it.rtspDividerThicknessDp != null ? it.rtspDividerThicknessDp : 2) + '</select></div>' +
+      '<div class="field"><label>Bölme Çizgisi Rengi</label><div id="rColorRow" class="swatch-row"></div></div>' +
+    '</div>' +
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' +
+      '<div class="field"><label>Süre (sn) — 0=Sürekli</label><input id="rDur" type="number" class="input" value="' + (it.durationSec || 0) + '"></div>' +
+      '<div class="field"><label>Ara Bekleme (sn)</label><input id="rWait" type="number" class="input" value="' + (it.waitAfterSec || 0) + '"></div>' +
+    '</div>' +
+    '<label class="check-row"><input id="rAud" type="checkbox"' + (it.rtspAudioEnabled ? ' checked' : '') + '> 🔊 Kamera Sesini Aç</label>' +
+    '<div class="field"><label>Giriş Animasyonu</label><select id="rAnim">' + optsHtml(ANIM_OPTS, it.animation || 'none') + '</select></div>' +
+    '<button class="btn btn-orange btn-full" onclick="saveRtsp()">💾 Kaydet ve Yayınla</button>'
+  );
+  renderRtspColors();
+  renderRtspCameras();
+}
+
+function syncRtspUrlInputs() {
+  for (var i = 0; i < rtspForm.count; i++) {
+    var el = document.getElementById('rUrl' + i);
+    if (el) rtspForm.urls[i] = el.value.trim();
+  }
+}
+
+function setRtspCount(n) {
+  syncRtspUrlInputs();
+  rtspForm.count = n;
+  renderRtspCameras();
+}
+
+function setRtspPos(camIdx, posVal) {
+  syncRtspUrlInputs();
+  var prev = rtspForm.positions[camIdx];
+  for (var j = 0; j < rtspForm.count; j++) {
+    if (j !== camIdx && rtspForm.positions[j] === posVal) {
+      rtspForm.positions[j] = prev;
+      break;
+    }
+  }
+  rtspForm.positions[camIdx] = posVal;
+  renderRtspCameras();
+}
+
+function setRtspColor(hex) {
+  rtspForm.color = hex;
+  renderRtspColors();
+}
+
+function renderRtspColors() {
+  var row = document.getElementById('rColorRow');
+  if (!row) return;
+  var h = '';
+  for (var i = 0; i < RTSP_COLORS.length; i++) {
+    var c = RTSP_COLORS[i];
+    var act = c[1].toLowerCase() === String(rtspForm.color || '#FFFFFF').toLowerCase();
+    h += '<div class="swatch' + (act ? ' active' : '') + '" style="background:' + c[1] + '" title="' + c[0] + '" onclick="setRtspColor(\'' + c[1] + '\')"></div>';
+  }
+  row.innerHTML = h;
+}
+
+function renderRtspCameras() {
+  for (var k = 1; k <= 4; k++) {
+    var b = document.getElementById('rCnt' + k);
+    if (b) b.classList.toggle('active', k === rtspForm.count);
+  }
+  var divBox = document.getElementById('rtspDivBox');
+  if (divBox) divBox.classList.toggle('hidden', rtspForm.count <= 1);
+
+  if (rtspForm.count === 2) {
+    if (rtspForm.positions[0] !== 'top' && rtspForm.positions[0] !== 'bottom') rtspForm.positions[0] = 'top';
+    if ((rtspForm.positions[1] !== 'top' && rtspForm.positions[1] !== 'bottom') || rtspForm.positions[1] === rtspForm.positions[0]) {
+      rtspForm.positions[1] = rtspForm.positions[0] === 'top' ? 'bottom' : 'top';
+    }
+  } else if (rtspForm.count >= 3) {
+    var valid4 = ['top_left','top_right','bottom_left','bottom_right'];
+    var used = {};
+    for (var m = 0; m < rtspForm.count; m++) {
+      var p = rtspForm.positions[m];
+      if (p === 'top' || p === 'left') p = 'top_left';
+      else if (p === 'bottom' || p === 'right') p = 'bottom_right';
+      if (valid4.indexOf(p) === -1 || used[p]) {
+        for (var v = 0; v < valid4.length; v++) {
+          if (!used[valid4[v]]) { p = valid4[v]; break; }
+        }
+      }
+      rtspForm.positions[m] = p;
+      used[p] = true;
+    }
+  }
+
+  var posOpts = rtspForm.count === 2
+    ? [['Üst / Sol','top'],['Alt / Sağ','bottom']]
+    : [['↖ Sol Üst','top_left'],['↗ Sağ Üst','top_right'],['↙ Sol Alt','bottom_left'],['↘ Sağ Alt','bottom_right']];
+
+  var h = '';
+  for (var i = 0; i < rtspForm.count; i++) {
+    h += '<div class="rtsp-cam-card">' +
+      '<div style="font-size:12px;font-weight:700;margin-bottom:5px">📹 Kamera ' + (i + 1) + ' RTSP Linki</div>' +
+      '<div style="display:flex;gap:6px;align-items:center">' +
+        '<input id="rUrl' + i + '" type="url" class="input" style="flex:1" placeholder="rtsp://kullanici:sifre@ip:554/stream1" value="' + esc(rtspForm.urls[i]) + '">' +
+        '<button type="button" class="btn btn-blue" style="padding:10px 10px;flex-shrink:0" title="QR Okut" onclick="document.getElementById(\'rQrFile' + i + '\').click()">📷</button>' +
+        '<input id="rQrFile' + i + '" type="file" accept="image/*" capture="environment" class="hidden" onchange="scanRtspQrFromFile(this,' + i + ')">' +
+      '</div>';
+    if (rtspForm.count > 1) {
+      h += '<div style="font-size:11px;color:#64748b;margin-top:6px">Ekrandaki Konumu:</div><div class="rtsp-pos-grid">';
+      for (var j = 0; j < posOpts.length; j++) {
+        var sel = rtspForm.positions[i] === posOpts[j][1];
+        h += '<button type="button" class="rtsp-pos-btn' + (sel ? ' active' : '') + '" onclick="setRtspPos(' + i + ',\'' + posOpts[j][1] + '\')">' + posOpts[j][0] + '</button>';
+      }
+      h += '</div>';
+    }
+    h += '</div>';
+  }
+  var box = document.getElementById('rtspCamsBox');
+  if (box) box.innerHTML = h;
+}
+
+function scanRtspQrFromFile(inp, camIdx) {
+  var f = inp.files && inp.files[0];
+  if (!f) return;
+  toast('📷 QR kod okunuyor...');
+  fetch('/api/decode_qr', { method: 'POST', body: f })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      inp.value = '';
+      if (d.ok && d.text) {
+        var txt = d.text.trim();
+        rtspForm.urls[camIdx] = txt;
+        var el = document.getElementById('rUrl' + camIdx);
+        if (el) el.value = txt;
+        toast('✅ RTSP linki QR koddan okundu!');
+      } else {
+        toast('❌ QR kod algılanamadı, daha net çekin.');
+      }
+    })
+    .catch(function(){ inp.value = ''; toast('Bağlantı hatası!'); });
+}
+
+function saveRtsp() {
+  syncRtspUrlInputs();
+  var cams = [];
+  for (var i = 0; i < rtspForm.count; i++) {
+    var u = (rtspForm.urls[i] || '').trim();
+    if (!u) { toast('Lütfen Kamera ' + (i + 1) + ' için RTSP URL girin!'); return; }
+    if (u.indexOf('://') === -1) u = 'rtsp://' + u;
+    cams.push({ url: u, position: rtspForm.count === 1 ? 'full' : rtspForm.positions[i] });
+  }
+  var title = document.getElementById('rTitle').value.trim();
+  if (!title) title = rtspForm.count === 1 ? 'Kamera Yayını (RTSP)' : ('Kamera Yayını (' + rtspForm.count + ' Kamera)');
+  var idx = rtspForm.idx;
+  var obj = {
+    id: idx >= 0 ? state.playlist[idx].id : String(Date.now()),
+    fileName: title,
+    type: 'rtsp',
+    durationSec: parseInt(document.getElementById('rDur').value || '0', 10),
+    waitAfterSec: parseInt(document.getElementById('rWait').value || '0', 10),
+    animation: document.getElementById('rAnim').value,
+    rtspCameraCount: rtspForm.count,
+    rtspCameras: cams,
+    rtspDividerThicknessDp: parseInt(document.getElementById('rThick').value || '2', 10),
+    rtspDividerColor: rtspForm.color || '#FFFFFF',
+    rtspAudioEnabled: document.getElementById('rAud').checked,
+    isHidden: idx >= 0 ? !!state.playlist[idx].isHidden : false
+  };
+  if (idx >= 0) state.playlist[idx] = obj; else state.playlist.push(obj);
+  closeModal();
+  syncPlaylist('Kamera yayını (RTSP) kaydedildi');
 }
 
 function openShareModal(idx) {
@@ -550,7 +779,8 @@ function delItem(i) {
 
 function editItem(i) {
   var it = state.playlist[i];
-  if (it.type === 'web') openUrlModal(i);
+  if (it.type === 'rtsp') openRtspModal(i);
+  else if (it.type === 'web') openUrlModal(i);
   else if (it.type === 'instagram') openIgModal(i);
   else openEditMediaModal(i);
 }
